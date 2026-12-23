@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 import { changeTracker } from "@/db/changeTracker";
+import { readPendingChanges } from "@/db/localWriteLock";
 import { supabase } from "@/lib/supabase";
 import { imageSyncService } from "@/services/imageSyncService";
 import { syncService } from "@/services/syncService";
@@ -30,10 +31,10 @@ type UseShareStateReturn = ShareState & {
 // image_path on first publish.
 async function flushPendingChanges(boardId: string): Promise<void> {
   try {
-    const changes = await changeTracker.getPendingChanges(boardId);
+    const changes = await readPendingChanges(boardId);
     if (changes.length === 0) return;
     await syncService.pushPendingChanges(boardId, changes);
-    await changeTracker.clearChanges(boardId);
+    await changeTracker.clearChanges(boardId, changes);
   } catch (err) {
     console.warn("[useShareState] flushPendingChanges failed:", err);
   }

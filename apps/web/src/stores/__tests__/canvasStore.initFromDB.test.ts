@@ -72,6 +72,7 @@ vi.mock("../persistMiddleware", () => ({
     cancel: cancelPersistWrites,
     flush: flushPersistWrites,
   }),
+  setSyncGuard: vi.fn(),
 }));
 
 function createTextNode(id: string, contentMarkdown = id): CanvasNode {

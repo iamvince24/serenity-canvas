@@ -34,6 +34,7 @@ export type EdgeRow = {
   label: string;
   line_style: EdgeLineStyle;
   color: CanvasNodeColor;
+  updatedAt?: number;
 };
 
 export type GroupRow = Group & {
@@ -54,6 +55,10 @@ export type DirtyChangeRow = {
   entityId: string;
   action: DirtyAction;
   dirtyAt: number;
+  /** 刪除時這台裝置所知的最新版本；雲端比它新，表示別的裝置之後又改過。 */
+  baseUpdatedAt?: number;
+  /** 因為刪除卡片而一起刪掉的連線：記下是哪些卡片。 */
+  deletedWith?: string[];
 };
 
 class SerenityDB extends Dexie {

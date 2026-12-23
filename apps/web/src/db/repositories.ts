@@ -1,3 +1,4 @@
+import type { Table } from "dexie";
 import {
   fromPersistenceNode,
   toPersistenceNode,
@@ -79,6 +80,60 @@ export function fromPersistedEdge(
     color: edge.color,
     updatedAt: edge.updatedAt ?? Date.now(),
   };
+}
+
+type TimestampedTable = Table<{ id: string; updatedAt?: number }, string>;
+
+/**
+ * 讓寫入的 updatedAt 嚴格晚於 IndexedDB 裡的版本。
+ * 既有版本的時間可能來自伺服器（推送或拉取後回寫），會比本機剛才的編輯還晚；
+ * 不往後推的話，下次同步會把新的編輯當成舊資料丟掉。
+ */
+async function putNewerRows<T extends { id: string; updatedAt?: number }>(
+  table: Table<T, string>,
+  rows: T[],
+): Promise<void> {
+  await serenityDB.transaction("rw", table, async () => {
+    const existing = await table.bulkGet(rows.map((row) => row.id));
+    await table.bulkPut(
+      rows.map((row, index) => {
+        const storedAt = existing[index]?.updatedAt;
+        return storedAt !== undefined && (row.updatedAt ?? 0) <= storedAt
+          ? { ...row, updatedAt: storedAt + 1 }
+          : row;
+      }),
+    );
+  });
+}
+
+/** 一筆已推送的資料：推送的是本地哪個版本，以及伺服器給的時間。 */
+export type PushedVersion = {
+  id: string;
+  pushedAt: number | undefined;
+  serverAt: number;
+};
+
+/**
+ * 推送成功後，把伺服器時間寫回本地。
+ * 若本地在推送期間又被編輯過（updatedAt 已不是推送的版本），內容比伺服器新，時間也必須更晚。
+ */
+async function acknowledgePushedRows(
+  table: TimestampedTable,
+  pushed: PushedVersion[],
+): Promise<void> {
+  const versionById = new Map(pushed.map((version) => [version.id, version]));
+  await table
+    .where("id")
+    .anyOf([...versionById.keys()])
+    .modify((row) => {
+      const version = versionById.get(row.id);
+      if (version) {
+        row.updatedAt =
+          row.updatedAt === version.pushedAt
+            ? version.serverAt
+            : Math.max(row.updatedAt ?? 0, version.serverAt + 1);
+      }
+    });
 }
 
 export const BoardRepository = {
@@ -231,11 +286,29 @@ export const NodeRepository = {
     });
   },
 
-  async updateTimestamp(id: string, updatedAt: number): Promise<void> {
+  async acknowledgePush(pushed: PushedVersion[]): Promise<void> {
     try {
-      await serenityDB.nodes.update(id, { updatedAt });
+      await acknowledgePushedRows(
+        serenityDB.nodes as unknown as TimestampedTable,
+        pushed,
+      );
     } catch (error) {
       console.error("更新節點時間戳至 IndexedDB 失敗", error);
+    }
+  },
+
+  /** 只更新自動量測的高度；不動 updatedAt，內容的新舊不受影響。 */
+  async updateMeasuredHeights(
+    nodes: Pick<CanvasNode, "id" | "height">[],
+  ): Promise<void> {
+    try {
+      await serenityDB.transaction("rw", serenityDB.nodes, async () => {
+        for (const { id, height } of nodes) {
+          await serenityDB.nodes.update(id, { height });
+        }
+      });
+    } catch (error) {
+      console.error("更新節點高度至 IndexedDB 失敗", error);
     }
   },
 
@@ -250,7 +323,7 @@ export const NodeRepository = {
     }));
 
     try {
-      await serenityDB.nodes.bulkPut(rows);
+      await putNewerRows(serenityDB.nodes, rows);
     } catch (error) {
       console.error("儲存節點至 IndexedDB 失敗", error);
     }
@@ -338,6 +411,17 @@ export const EdgeRepository = {
     });
   },
 
+  async acknowledgePush(pushed: PushedVersion[]): Promise<void> {
+    try {
+      await acknowledgePushedRows(
+        serenityDB.edges as unknown as TimestampedTable,
+        pushed,
+      );
+    } catch (error) {
+      console.error("更新連線時間戳至 IndexedDB 失敗", error);
+    }
+  },
+
   async bulkPut(boardId: string, edges: Edge[]): Promise<void> {
     if (edges.length === 0) {
       return;
@@ -346,7 +430,7 @@ export const EdgeRepository = {
     const rows: EdgeRow[] = edges.map((edge) => toPersistedEdge(boardId, edge));
 
     try {
-      await serenityDB.edges.bulkPut(rows);
+      await putNewerRows(serenityDB.edges, rows);
     } catch (error) {
       console.error("儲存連線至 IndexedDB 失敗", error);
     }
@@ -588,7 +672,7 @@ export const FileRepository = {
     }));
 
     try {
-      await serenityDB.files.bulkPut(rows);
+      await putNewerRows(serenityDB.files, rows);
     } catch (error) {
       console.error("儲存檔案至 IndexedDB 失敗", error);
     }

@@ -16,8 +16,10 @@ import {
   type BoardRow,
 } from "../db/repositories";
 import { changeTracker } from "../db/changeTracker";
+import { runLocalWrite } from "../db/localWriteLock";
 import { syncManager } from "../services/syncManager";
 import { useDashboardStore } from "./dashboardStore";
+import { differsOnlyByMeasuredHeight } from "./storeHelpers";
 
 const PERSIST_DEBOUNCE_MS = 300;
 
@@ -73,6 +75,71 @@ function hasPersistedStateChanged(
   );
 }
 
+function rebaseMap<T>(
+  previous: Record<string, T>,
+  next: Record<string, T>,
+  synced: Record<string, T>,
+): Record<string, T> {
+  const rebased = { ...synced };
+  for (const id of new Set([...Object.keys(previous), ...Object.keys(next)])) {
+    if (previous[id] === next[id]) {
+      continue;
+    }
+    // 使用者改過的實體保留編輯前的樣子，之後比對時才仍算「有變更」。
+    if (previous[id] === undefined) {
+      delete rebased[id];
+    } else {
+      rebased[id] = previous[id];
+    }
+  }
+  return rebased;
+}
+
+function rebaseNodes(
+  previous: Record<string, CanvasNode>,
+  next: Record<string, CanvasNode>,
+  synced: Record<string, CanvasNode>,
+): Record<string, CanvasNode> {
+  const rebased = rebaseMap(previous, next, synced);
+  for (const id of Object.keys(next)) {
+    if (!differsOnlyByMeasuredHeight(previous[id], next[id])) {
+      continue;
+    }
+    // 只量過高度的卡片以同步後的內容為準，留下高度差異即可。
+    if (synced[id]) {
+      rebased[id] = {
+        ...synced[id],
+        height: previous[id].height,
+      } as CanvasNode;
+    } else {
+      delete rebased[id];
+    }
+  }
+  return rebased;
+}
+
+/**
+ * 有尚未落地的編輯時，同步層又更新了 store：把比對的起點移到同步後的狀態，
+ * 只留下使用者自己的變更，遠端帶來的差異才不會被當成編輯推回去。
+ */
+function rebasePendingState(
+  previous: PersistMiddlewareState,
+  next: PersistMiddlewareState,
+  synced: PersistMiddlewareState,
+): PersistMiddlewareState {
+  return {
+    ...synced,
+    nodes: rebaseNodes(previous.nodes, next.nodes, synced.nodes),
+    edges: rebaseMap(previous.edges, next.edges, synced.edges),
+    groups: rebaseMap(previous.groups, next.groups, synced.groups),
+    files: rebaseMap(previous.files, next.files, synced.files),
+    nodeOrder:
+      previous.nodeOrder === next.nodeOrder
+        ? synced.nodeOrder
+        : previous.nodeOrder,
+  };
+}
+
 /**
  * 同步防護旗標：為 true 時，persist subscriber 會直接跳過。
  * 防止 `mergeToLocal` 更新 store 時產生幽靈 dirty flags
@@ -107,7 +174,7 @@ export function setupPersistMiddleware(store: PersistMiddlewareStore): {
     pendingNextState = null;
   };
 
-  const flushPending = async () => {
+  const flushPending = (): Promise<void> => {
     timeoutId = null;
 
     const previousState = pendingPreviousState;
@@ -115,6 +182,14 @@ export function setupPersistMiddleware(store: PersistMiddlewareStore): {
     pendingPreviousState = null;
     pendingNextState = null;
 
+    // 即使沒有 pending 也要排隊，呼叫方才能確定先前的寫入都已落地。
+    return runLocalWrite(() => persistChanges(previousState, nextState));
+  };
+
+  const persistChanges = async (
+    previousState: PersistMiddlewareState | null,
+    nextState: PersistMiddlewareState | null,
+  ): Promise<void> => {
     if (!previousState || !nextState || !nextState.currentBoardId) {
       return;
     }
@@ -133,15 +208,26 @@ export function setupPersistMiddleware(store: PersistMiddlewareStore): {
         previousState.nodes,
         nextState.nodes,
       );
-      const upsertedNodes = getUpserted(previousState.nodes, nextState.nodes);
+      const changedNodes = getUpserted(previousState.nodes, nextState.nodes);
+      const measuredNodes = changedNodes.filter((node) =>
+        differsOnlyByMeasuredHeight(previousState.nodes[node.id], node),
+      );
+      const upsertedNodes = changedNodes.filter(
+        (node) => !measuredNodes.includes(node),
+      );
+
+      if (measuredNodes.length > 0) {
+        await NodeRepository.updateMeasuredHeights(measuredNodes);
+      }
 
       if (deletedNodeIds.length > 0) {
-        await NodeRepository.bulkDelete(deletedNodeIds);
+        // 先記錄再刪：記錄時要讀 IndexedDB 裡的版本。
         await Promise.all(
           deletedNodeIds.map((id) =>
             changeTracker.markDirty(boardId, "node", id, "delete"),
           ),
         );
+        await NodeRepository.bulkDelete(deletedNodeIds);
         hasDirtyChanges = true;
       }
 
@@ -167,12 +253,23 @@ export function setupPersistMiddleware(store: PersistMiddlewareStore): {
       const upsertedEdges = getUpserted(previousState.edges, nextState.edges);
 
       if (deletedEdgeIds.length > 0) {
-        await EdgeRepository.bulkDelete(deletedEdgeIds);
         await Promise.all(
-          deletedEdgeIds.map((id) =>
-            changeTracker.markDirty(boardId, "edge", id, "delete"),
-          ),
+          deletedEdgeIds.map((id) => {
+            const { fromNode, toNode } = previousState.edges[id];
+            const deletedWith = [fromNode, toNode].filter(
+              (nodeId) =>
+                previousState.nodes[nodeId] && !nextState.nodes[nodeId],
+            );
+            return changeTracker.markDirty(
+              boardId,
+              "edge",
+              id,
+              "delete",
+              deletedWith,
+            );
+          }),
         );
+        await EdgeRepository.bulkDelete(deletedEdgeIds);
         hasDirtyChanges = true;
       }
 
@@ -295,6 +392,18 @@ export function setupPersistMiddleware(store: PersistMiddlewareStore): {
 
   store.subscribe((nextState, previousState) => {
     if (_syncGuard) {
+      if (
+        pendingPreviousState &&
+        pendingNextState &&
+        pendingNextState.currentBoardId === nextState.currentBoardId
+      ) {
+        pendingPreviousState = rebasePendingState(
+          pendingPreviousState,
+          pendingNextState,
+          nextState,
+        );
+        pendingNextState = nextState;
+      }
       return;
     }
 

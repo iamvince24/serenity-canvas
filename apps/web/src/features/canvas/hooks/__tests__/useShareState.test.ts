@@ -422,7 +422,9 @@ describe("useShareState", () => {
       expect(mockPushPendingChanges).toHaveBeenCalledWith("board-1", [
         { entityType: "file" },
       ]);
-      expect(mockClearChanges).toHaveBeenCalledWith("board-1");
+      expect(mockClearChanges).toHaveBeenCalledWith("board-1", [
+        { entityType: "file" },
+      ]);
       expect(callOrder).toEqual([
         "pushPendingChanges",
         "clearChanges",
@@ -766,7 +768,9 @@ describe("useShareState", () => {
       expect(mockPushPendingChanges).toHaveBeenCalledWith("board-1", [
         { entityType: "file" },
       ]);
-      expect(mockClearChanges).toHaveBeenCalledWith("board-1");
+      expect(mockClearChanges).toHaveBeenCalledWith("board-1", [
+        { entityType: "file" },
+      ]);
       expect(callOrder).toEqual([
         "pushPendingChanges",
         "clearChanges",

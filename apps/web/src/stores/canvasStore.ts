@@ -67,6 +67,7 @@ import {
   isGeometryEqual,
   isNodeOrderEqual,
   isPositionEqual,
+  patchNode,
   sanitizeNodeOrder,
   toNodeGeometry,
 } from "./storeHelpers";
@@ -313,15 +314,28 @@ export const useCanvasStore = create<CanvasStore>((set, get) => {
       persistController?.cancel();
       set({ isLoading: true });
 
+      // 登入狀態載入完成時，同一塊白板會再載入一次。載入的內容不是使用者的編輯，
+      // 不能標成待上傳，否則會蓋掉別的裝置的修改，或讓已刪除的卡片復活。
+      const applyLoadedState = (apply: () => void) => {
+        setSyncGuard(get().currentBoardId === boardId);
+        try {
+          apply();
+        } finally {
+          setSyncGuard(false);
+        }
+      };
+
       try {
         await migrateLegacyBoard(boardId);
         const data = await loadBoardFromDB(boardId);
         const prevNodes = get().nodes;
         releaseStaleImageEntries(prevNodes, data.nodes);
-        applyBoardState(set, data, history, syncHistoryState, {
-          boardId,
-          isLoading: false,
-        });
+        applyLoadedState(() =>
+          applyBoardState(set, data, history, syncHistoryState, {
+            boardId,
+            isLoading: false,
+          }),
+        );
         const centeredViewport = centerViewportOnNodes(
           data.nodes,
           window.innerWidth,
@@ -331,10 +345,12 @@ export const useCanvasStore = create<CanvasStore>((set, get) => {
       } catch (error) {
         console.error("Failed to initialize board from IndexedDB", error);
         releaseStaleImageEntries(get().nodes, EMPTY_BOARD_SNAPSHOT.nodes);
-        applyEmptyBoardState(set, history, syncHistoryState, {
-          boardId,
-          isLoading: false,
-        });
+        applyLoadedState(() =>
+          applyEmptyBoardState(set, history, syncHistoryState, {
+            boardId,
+            isLoading: false,
+          }),
+        );
       }
     },
     addNode: (node) => {
@@ -415,15 +431,13 @@ export const useCanvasStore = create<CanvasStore>((set, get) => {
       executeCommand(new ResizeNodeCommand(commandContext, id, from, to));
     },
     previewNodeSize: (id, width, height) => {
-      const node = get().nodes[id];
-      if (!node) {
-        return;
-      }
-
-      commandContext.setNodeGeometry(id, {
-        ...toNodeGeometry(node),
-        width,
-        height,
+      // 畫面自動量測的結果，不是使用者的編輯，所以不更新 updatedAt。
+      set((state) => {
+        const node = state.nodes[id];
+        if (!node || (node.width === width && node.height === height)) {
+          return state;
+        }
+        return { nodes: patchNode(state.nodes, id, { width, height }) };
       });
     },
     previewNodeGeometry: (id, geometry) => {
