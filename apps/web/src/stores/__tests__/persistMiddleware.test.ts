@@ -312,10 +312,26 @@ describe("persistMiddleware", () => {
         nodeCount: 2,
       }),
     );
-    expect(touchBoard).toHaveBeenCalledWith("board-a", { nodeCount: 2 });
+    expect(touchBoard).toHaveBeenCalledWith(
+      "board-a",
+      { nodeCount: 2 },
+      expect.any(Number),
+    );
+    expect(boardUpdate).toHaveBeenCalledWith(
+      "board-a",
+      expect.objectContaining({
+        updatedAt: touchBoard.mock.calls[0]?.[2],
+      }),
+    );
+    expect(markDirty).toHaveBeenCalledWith(
+      "board-a",
+      "board",
+      "board-a",
+      "upsert",
+    );
   });
 
-  it("edge-only 變更會觸發 touchBoard", async () => {
+  it("edge-only 變更會觸發 touchBoard，但不標記 board dirty", async () => {
     const store = createPersistStore();
     setupPersistMiddleware(store);
 
@@ -328,7 +344,17 @@ describe("persistMiddleware", () => {
 
     await flushDebounce();
 
-    expect(touchBoard).toHaveBeenCalledWith("board-a", undefined);
+    expect(touchBoard).toHaveBeenCalledWith(
+      "board-a",
+      undefined,
+      expect.any(Number),
+    );
+    expect(markDirty).not.toHaveBeenCalledWith(
+      "board-a",
+      "board",
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it("clearCanvas 後會刪除所有集合並更新 nodeCount=0", async () => {
@@ -356,7 +382,11 @@ describe("persistMiddleware", () => {
         nodeCount: 0,
       }),
     );
-    expect(touchBoard).toHaveBeenCalledWith("board-a", { nodeCount: 0 });
+    expect(touchBoard).toHaveBeenCalledWith(
+      "board-a",
+      { nodeCount: 0 },
+      expect.any(Number),
+    );
   });
 
   it("transient state 變更不觸發持久化寫入", async () => {

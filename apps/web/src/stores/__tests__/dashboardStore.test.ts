@@ -2,21 +2,28 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   nodeDeleteAllForBoard,
+  nodeGetAllForBoard,
   edgeDeleteAllForBoard,
   groupDeleteAllForBoard,
   fileDeleteAllForBoard,
   boardDelete,
+  pullBoardList,
+  pullWithConflictDetection,
 } = vi.hoisted(() => ({
   nodeDeleteAllForBoard: vi.fn(),
+  nodeGetAllForBoard: vi.fn(),
   edgeDeleteAllForBoard: vi.fn(),
   groupDeleteAllForBoard: vi.fn(),
   fileDeleteAllForBoard: vi.fn(),
   boardDelete: vi.fn(),
+  pullBoardList: vi.fn(),
+  pullWithConflictDetection: vi.fn(),
 }));
 
 vi.mock("../../db/repositories", () => ({
   NodeRepository: {
     deleteAllForBoard: nodeDeleteAllForBoard,
+    getAllForBoard: nodeGetAllForBoard,
   },
   EdgeRepository: {
     deleteAllForBoard: edgeDeleteAllForBoard,
@@ -32,6 +39,17 @@ vi.mock("../../db/repositories", () => ({
   },
 }));
 
+vi.mock("../../services/syncService", () => ({
+  syncService: {
+    pullBoardList,
+    pullWithConflictDetection,
+    pushBoard: vi.fn(),
+    renameBoardRemote: vi.fn(),
+    deleteBoard: vi.fn(),
+  },
+}));
+
+import { useAuthStore } from "../authStore";
 import {
   ACTIVE_BOARD_STORAGE_KEY,
   BOARDS_STORAGE_KEY,
@@ -41,7 +59,12 @@ import {
 } from "../dashboardStore";
 
 function resetStore() {
-  useDashboardStore.setState({ boards: [], activeBoardId: null });
+  useDashboardStore.setState({
+    boards: [],
+    activeBoardId: null,
+    source: "local",
+  });
+  useAuthStore.setState({ user: null });
 }
 
 describe("dashboardStore", () => {
@@ -54,6 +77,9 @@ describe("dashboardStore", () => {
     groupDeleteAllForBoard.mockReset().mockResolvedValue(undefined);
     fileDeleteAllForBoard.mockReset().mockResolvedValue(undefined);
     boardDelete.mockReset().mockResolvedValue(undefined);
+    nodeGetAllForBoard.mockReset().mockResolvedValue([]);
+    pullBoardList.mockReset();
+    pullWithConflictDetection.mockReset().mockResolvedValue(undefined);
   });
 
   it("loadBoards: localStorage 為空時初始化預設 local-board", () => {
@@ -407,5 +433,75 @@ describe("dashboardStore", () => {
     useDashboardStore.getState().deleteBoard("board-2");
     expect(useDashboardStore.getState().activeBoardId).toBe("board-1");
     expect(localStorage.getItem(ACTIVE_BOARD_STORAGE_KEY)).toBe("board-1");
+  });
+
+  it("loadBoards: remote pull 保留較新的本地 updatedAt", async () => {
+    useAuthStore.setState({
+      user: { id: "user-1" } as NonNullable<
+        ReturnType<typeof useAuthStore.getState>["user"]
+      >,
+    });
+    useDashboardStore.setState({
+      boards: [
+        {
+          id: "board-1",
+          title: "Local",
+          createdAt: 1,
+          updatedAt: 500,
+          nodeCount: 3,
+        },
+      ],
+      activeBoardId: "board-1",
+    });
+    pullBoardList.mockResolvedValue([
+      {
+        id: "board-1",
+        title: "Remote",
+        createdAt: 1,
+        updatedAt: 100,
+        nodeCount: 0,
+      },
+    ]);
+    nodeGetAllForBoard.mockResolvedValue([{ id: "n1" }, { id: "n2" }]);
+
+    useDashboardStore.getState().loadBoards();
+
+    await vi.waitFor(() => {
+      expect(useDashboardStore.getState().boards[0]?.title).toBe("Remote");
+    });
+
+    const board = useDashboardStore.getState().boards[0];
+    expect(board?.updatedAt).toBe(500);
+    expect(board?.nodeCount).toBe(2);
+    expect(useDashboardStore.getState().source).toBe("remote");
+  });
+
+  it("loadBoards: remote 失敗時用 IDB 重算 nodeCount", async () => {
+    useAuthStore.setState({
+      user: { id: "user-1" } as NonNullable<
+        ReturnType<typeof useAuthStore.getState>["user"]
+      >,
+    });
+    localStorage.setItem(
+      BOARDS_STORAGE_KEY,
+      JSON.stringify([
+        {
+          id: "board-1",
+          title: "A",
+          createdAt: 1,
+          updatedAt: 1,
+          nodeCount: 9,
+        },
+      ]),
+    );
+    pullBoardList.mockRejectedValue(new Error("offline"));
+    nodeGetAllForBoard.mockResolvedValue([{}, {}]);
+
+    useDashboardStore.getState().loadBoards();
+
+    await vi.waitFor(() => {
+      expect(useDashboardStore.getState().boards[0]?.nodeCount).toBe(2);
+    });
+    expect(useDashboardStore.getState().source).toBe("local");
   });
 });

@@ -22,7 +22,18 @@ type DashboardStore = {
   source: "local" | "remote";
   loadBoards: () => void;
   setActiveBoardId: (id: string) => void;
-  touchBoard: (id: string, patch?: { nodeCount?: number }) => void;
+  /**
+   * 內容持久化後依 updatedAt 置頂。
+   * patch.nodeCount 只在同一輪 flush 真的改了 nodes 時帶上。
+   * 只同步卡片數、不重排時用 setBoardNodeCount。
+   * 傳入 updatedAt 時，側邊欄與 IDB 用同一個時間戳。
+   */
+  touchBoard: (
+    id: string,
+    patch?: { nodeCount?: number },
+    updatedAt?: number,
+  ) => void;
+  /** 只更新卡片數。不改 updatedAt、不重排。載入或點開白板用這個。 */
   setBoardNodeCount: (id: string, nodeCount: number) => void;
   createBoard: (title: string) => string;
   renameBoard: (id: string, title: string) => void;
@@ -204,8 +215,22 @@ export const useDashboardStore = create<DashboardStore>((set) => ({
             ? preferredBoardId
             : (enriched[0]?.id ?? null);
           persistActiveBoardId(nextActiveBoardId);
+          const localUpdatedAt = new Map(
+            state.boards.map((board) => [board.id, board.updatedAt]),
+          );
+          // pull 回來前 touchBoard 可能已經樂觀 bump。整表替換會把順序打回舊的遠端時間。
+          const merged = enriched.map((board) => {
+            const localUpdatedAtValue = localUpdatedAt.get(board.id);
+            if (
+              localUpdatedAtValue !== undefined &&
+              localUpdatedAtValue > board.updatedAt
+            ) {
+              return { ...board, updatedAt: localUpdatedAtValue };
+            }
+            return board;
+          });
           return {
-            boards: sortBoardsByUpdatedAt(enriched),
+            boards: sortBoardsByUpdatedAt(merged),
             source: "remote",
             activeBoardId: nextActiveBoardId,
           };
@@ -249,7 +274,22 @@ export const useDashboardStore = create<DashboardStore>((set) => ({
         })();
       } catch (error) {
         console.error("載入遠端白板失敗，退回本地資料", error);
-        const boards = loadBoardsFromStorage(Date.now());
+        const stored = loadBoardsFromStorage(Date.now());
+        // remote 期間不寫 localStorage，fallback 的 nodeCount 可能是登入前的快照。
+        const boards = await Promise.all(
+          stored.map(async (board) => {
+            try {
+              const nodes = await NodeRepository.getAllForBoard(board.id);
+              return { ...board, nodeCount: nodes.length };
+            } catch (countError) {
+              console.error("fallback 重算 nodeCount 失敗", {
+                boardId: board.id,
+                error: countError,
+              });
+              return board;
+            }
+          }),
+        );
         set((state) => ({
           boards,
           source: "local",
@@ -262,8 +302,8 @@ export const useDashboardStore = create<DashboardStore>((set) => ({
     persistActiveBoardId(id);
     set({ activeBoardId: id });
   },
-  touchBoard: (id, patch) => {
-    const now = Date.now();
+  touchBoard: (id, patch, updatedAt) => {
+    const now = updatedAt ?? Date.now();
 
     set((state) => {
       const target = state.boards.find((board) => board.id === id);

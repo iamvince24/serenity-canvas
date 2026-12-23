@@ -3,6 +3,7 @@ import type { CanvasNode, Edge, FileRecord } from "@/types/canvas";
 import type { DirtyRecord } from "@/db/changeTracker";
 
 const {
+  boardGetById,
   nodeGetByIds,
   edgeGetByIds,
   fileGetByIds,
@@ -23,6 +24,7 @@ const {
   canvasGetState,
   canvasSetState,
 } = vi.hoisted(() => ({
+  boardGetById: vi.fn(),
   nodeGetByIds: vi.fn(),
   edgeGetByIds: vi.fn(),
   fileGetByIds: vi.fn(),
@@ -45,6 +47,9 @@ const {
 }));
 
 vi.mock("@/db/repositories", () => ({
+  BoardRepository: {
+    getById: boardGetById,
+  },
   NodeRepository: {
     getByIds: nodeGetByIds,
     getAllForBoard: nodeGetAllForBoard,
@@ -222,6 +227,12 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
     fileReplaceAll.mockResolvedValue(undefined);
     groupReplaceAll.mockResolvedValue(undefined);
     clearChanges.mockResolvedValue(undefined);
+    boardGetById.mockResolvedValue({
+      id: "board-1",
+      nodeOrder: [],
+      nodeCount: 0,
+      updatedAt: 1,
+    });
     supabaseMockFrom.mockImplementation(() => makeDefaultFromMock());
   });
 

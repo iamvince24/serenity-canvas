@@ -7,8 +7,8 @@ import {
   setSyncGuard,
   useCanvasStore,
 } from "@/stores/canvasStore";
-import { useDashboardStore } from "@/stores/dashboardStore";
 import {
+  BoardRepository,
   EdgeRepository,
   FileRepository,
   GroupRepository,
@@ -271,6 +271,24 @@ class SyncService {
       node_order: nodeOrder,
       updated_at: toIsoTimestamp(board.updatedAt),
     });
+    if (error) {
+      throw error;
+    }
+  }
+
+  /** nodeOrder 變更專用。不帶 title，避免蓋掉他裝置或 MCP 已改的名稱。 */
+  private async pushBoardNodeOrder(
+    boardId: string,
+    nodeOrder: string[],
+    updatedAt: number,
+  ): Promise<void> {
+    const { error } = await this.client
+      .from("boards")
+      .update({
+        node_order: nodeOrder,
+        updated_at: toIsoTimestamp(updatedAt),
+      })
+      .eq("id", boardId);
     if (error) {
       throw error;
     }
@@ -821,11 +839,16 @@ class SyncService {
     }
 
     if (grouped.board) {
-      const board = useDashboardStore
-        .getState()
-        .boards.find((item) => item.id === boardId);
-      if (board) {
-        await this.pushBoard(board, useCanvasStore.getState().nodeOrder);
+      // 用這個 boardId 的 IDB nodeOrder，不用當前 canvas。切板後 in-flight push 不能把 B 的順序寫進 A。
+      const stored = await BoardRepository.getById(boardId);
+      if (!stored) {
+        console.error("略過 board push：IDB 沒有這個白板", { boardId });
+      } else {
+        await this.pushBoardNodeOrder(
+          boardId,
+          stored.nodeOrder,
+          stored.updatedAt,
+        );
       }
     }
 
