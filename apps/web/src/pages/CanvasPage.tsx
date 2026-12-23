@@ -101,7 +101,7 @@ export function CanvasPage({ boardId, sidebarOpen }: CanvasPageProps) {
           </div>
         ) : (
           <>
-            <Canvas sidebarOpen={sidebarOpen} />
+            <Canvas />
             {boardId === LOCAL_BOARD_ID && (
               <Link
                 to="/"

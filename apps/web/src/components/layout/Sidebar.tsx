@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type { Board } from "../../types/board";
 import { cn } from "../../lib/utils";
+import { SIDEBAR_TRANSITION_MS } from "./sidebarTransition";
 import { useAuthStore } from "../../stores/authStore";
 import { getAvatarUrl, getDisplayName } from "../../lib/userMetadata";
 import { useSignOut } from "../../hooks/useSignOut";
@@ -307,13 +308,14 @@ export function Sidebar({
       )}
       <aside
         className={cn(
-          "shrink-0 overflow-hidden transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]",
+          "shrink-0 overflow-hidden transition-all ease-[cubic-bezier(0.16,1,0.3,1)]",
           // Mobile: overlay mode (fixed); Desktop: push mode (relative)
           "fixed inset-y-0 left-0 z-40 md:relative md:inset-auto md:z-auto",
           isOpen
             ? "w-64 border-r border-[#E5E3DF] opacity-100"
             : "w-0 border-r-0 opacity-0 pointer-events-none md:pointer-events-auto",
         )}
+        style={{ transitionDuration: `${SIDEBAR_TRANSITION_MS}ms` }}
         aria-hidden={!isOpen}
       >
         <div className="relative flex h-full w-64 flex-col bg-[#FAFAF8]">

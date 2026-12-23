@@ -24,15 +24,16 @@ const setActiveBoardId = vi.fn();
 let latestSidebarProps: SidebarProps | null = null;
 
 vi.mock("../../stores/dashboardStore", () => ({
-  useDashboardStore: () => ({
-    boards: mockBoards,
-    activeBoardId: mockActiveBoardId,
-    loadBoards,
-    setActiveBoardId,
-    createBoard,
-    renameBoard,
-    deleteBoard,
-  }),
+  useDashboardStore: (selector: (state: unknown) => unknown) =>
+    selector({
+      boards: mockBoards,
+      activeBoardId: mockActiveBoardId,
+      loadBoards,
+      setActiveBoardId,
+      createBoard,
+      renameBoard,
+      deleteBoard,
+    }),
 }));
 
 vi.mock("../../components/layout/Sidebar", () => ({

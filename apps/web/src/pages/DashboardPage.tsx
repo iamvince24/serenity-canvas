@@ -9,17 +9,43 @@ import { CanvasPage } from "./CanvasPage";
 
 const SIDEBAR_OPEN_STORAGE_KEY = "serenity-canvas:sidebar-open";
 
+function DashboardSidebar({
+  isOpen,
+  setIsOpen,
+}: {
+  isOpen: boolean;
+  setIsOpen: (nextIsOpen: boolean) => void;
+}) {
+  const boards = useDashboardStore((state) => state.boards);
+  const activeBoardId = useDashboardStore((state) => state.activeBoardId);
+  const setActiveBoardId = useDashboardStore((state) => state.setActiveBoardId);
+  const createBoard = useDashboardStore((state) => state.createBoard);
+  const renameBoard = useDashboardStore((state) => state.renameBoard);
+  const deleteBoard = useDashboardStore((state) => state.deleteBoard);
+
+  const handleDeleteBoard = (id: string) => {
+    deleteBoard(id);
+    removeBoardSnapshot(id);
+  };
+
+  return (
+    <Sidebar
+      isOpen={isOpen}
+      setIsOpen={setIsOpen}
+      boards={boards}
+      activeBoardId={activeBoardId ?? undefined}
+      onSelectBoard={setActiveBoardId}
+      onCreateBoard={createBoard}
+      onRenameBoard={renameBoard}
+      onDeleteBoard={handleDeleteBoard}
+    />
+  );
+}
+
 export function DashboardPage() {
   const { t } = useTranslation();
-  const {
-    boards,
-    activeBoardId,
-    loadBoards,
-    setActiveBoardId,
-    createBoard,
-    renameBoard,
-    deleteBoard,
-  } = useDashboardStore();
+  const activeBoardId = useDashboardStore((state) => state.activeBoardId);
+  const loadBoards = useDashboardStore((state) => state.loadBoards);
   const [isOpen, setIsOpen] = useState(
     () => localStorage.getItem(SIDEBAR_OPEN_STORAGE_KEY) !== "false",
   );
@@ -43,23 +69,9 @@ export function DashboardPage() {
 
   useDashboardKeyboard({ onToggleSidebar: handleToggleSidebar });
 
-  const handleDeleteBoard = (id: string) => {
-    deleteBoard(id);
-    removeBoardSnapshot(id);
-  };
-
   return (
     <div className="flex min-h-screen w-full overflow-x-hidden bg-[#FAFAF8]">
-      <Sidebar
-        isOpen={isOpen}
-        setIsOpen={handleSetIsOpen}
-        boards={boards}
-        activeBoardId={activeBoardId ?? undefined}
-        onSelectBoard={setActiveBoardId}
-        onCreateBoard={createBoard}
-        onRenameBoard={renameBoard}
-        onDeleteBoard={handleDeleteBoard}
-      />
+      <DashboardSidebar isOpen={isOpen} setIsOpen={handleSetIsOpen} />
 
       <div className="relative min-h-screen min-w-0 flex-1 overflow-hidden">
         {!isOpen ? (
