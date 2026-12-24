@@ -87,6 +87,9 @@
   "sidebar.avatar.alt": "{{name}} 頭像",
   "sidebar.settings": "設定",
   "sidebar.boardMenu": "{{title}} 的操作選單",
+  "sidebar.search.placeholder": "搜尋白板",
+  "sidebar.search.clear": "清除搜尋",
+  "sidebar.search.noResults": "找不到符合的白板",
 
   "export.title": "匯出為 Obsidian 格式",
   "export.description": "將白板匯出為 Obsidian Canvas 相容的 .zip 檔案，包含 .canvas JSON、Markdown 檔案與圖片資產。",
