@@ -87,7 +87,7 @@
   "sidebar.avatar.alt": "{{name}} avatar",
   "sidebar.settings": "Settings",
   "sidebar.boardMenu": "Actions for {{title}}",
-  "sidebar.search.placeholder": "Search boards",
+  "sidebar.search.placeholder": "Find a board",
   "sidebar.search.clear": "Clear search",
   "sidebar.search.noResults": "No matching boards",
 

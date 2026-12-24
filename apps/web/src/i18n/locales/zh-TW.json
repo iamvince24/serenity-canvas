@@ -87,7 +87,7 @@
   "sidebar.avatar.alt": "{{name}} 頭像",
   "sidebar.settings": "設定",
   "sidebar.boardMenu": "{{title}} 的操作選單",
-  "sidebar.search.placeholder": "搜尋白板",
+  "sidebar.search.placeholder": "找白板",
   "sidebar.search.clear": "清除搜尋",
   "sidebar.search.noResults": "找不到符合的白板",
 
