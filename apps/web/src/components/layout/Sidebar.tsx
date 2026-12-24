@@ -392,6 +392,18 @@ export function Sidebar({
                   onChange={(event) => setQuery(event.target.value)}
                   onCompositionStart={() => setIsComposing(true)}
                   onCompositionEnd={() => setIsComposing(false)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Escape") {
+                      return;
+                    }
+
+                    // Keep the canvas window listener from deselecting.
+                    event.stopPropagation();
+                    // While composing, Escape belongs to the input method.
+                    if (!event.nativeEvent.isComposing && !isComposing) {
+                      clearSearch();
+                    }
+                  }}
                   aria-label={t("sidebar.search.placeholder")}
                   placeholder={t("sidebar.search.placeholder")}
                   className="h-8 w-full rounded-[6px] border border-[#E5E3DF] bg-[#FFFFFF] pr-8 pl-3 text-[14px] text-[#1C1C1A] outline-none placeholder:text-[#A3A29D] focus:border-[#8B9D83]"

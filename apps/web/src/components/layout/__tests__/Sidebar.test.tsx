@@ -497,6 +497,74 @@ describe("Sidebar 白板搜尋", () => {
     expect(targets.every((target) => target === getSearchInput())).toBe(true);
   });
 
+  function recordWindowKeys() {
+    const keys: string[] = [];
+    const record = (event: KeyboardEvent) => keys.push(event.key);
+    window.addEventListener("keydown", record);
+
+    return {
+      keys,
+      stop: () => window.removeEventListener("keydown", record),
+    };
+  }
+
+  it("按 Esc 清空搜尋文字、焦點不動，window 收不到", () => {
+    renderSidebar();
+    getSearchInput().focus();
+    typeQuery("Board 2");
+    const windowKeys = recordWindowKeys();
+
+    fireEvent.keyDown(getSearchInput(), { key: "Escape" });
+    windowKeys.stop();
+
+    expect(getSearchInput().value).toBe("");
+    expect(visibleTitles()).toEqual(["Board 1", "Board 2"]);
+    expect(document.activeElement).toBe(getSearchInput());
+    expect(windowKeys.keys).toEqual([]);
+  });
+
+  it("空搜尋框按 Esc，window 也收不到", () => {
+    renderSidebar();
+    const windowKeys = recordWindowKeys();
+
+    fireEvent.keyDown(getSearchInput(), { key: "Escape" });
+    windowKeys.stop();
+
+    expect(windowKeys.keys).toEqual([]);
+  });
+
+  it.each([
+    { name: "事件標記組字中", startComposition: false, isComposing: true },
+    { name: "本地組字狀態", startComposition: true, isComposing: false },
+  ])(
+    "組字中按 Esc（$name）不清空，window 收不到",
+    ({ startComposition, isComposing }) => {
+      renderSidebar({ boards: makeBoards("專案計畫", "讀書筆記") });
+      typeQuery("專");
+      if (startComposition) {
+        fireEvent.compositionStart(getSearchInput());
+      }
+      const windowKeys = recordWindowKeys();
+
+      fireEvent.keyDown(getSearchInput(), { key: "Escape", isComposing });
+      windowKeys.stop();
+
+      expect(getSearchInput().value).toBe("專");
+      expect(windowKeys.keys).toEqual([]);
+    },
+  );
+
+  it("Esc 以外的按鍵 window 仍收得到", () => {
+    renderSidebar();
+    const windowKeys = recordWindowKeys();
+
+    fireEvent.keyDown(getSearchInput(), { key: "Enter" });
+    fireEvent.keyDown(getSearchInput(), { key: "\\", metaKey: true });
+    windowKeys.stop();
+
+    expect(windowKeys.keys).toEqual(["Enter", "\\"]);
+  });
+
   it("重新掛載後搜尋框是空的", () => {
     const { unmount } = renderSidebar();
     typeQuery("Board 2");
