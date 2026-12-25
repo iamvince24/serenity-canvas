@@ -41,6 +41,12 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # CVE-2026-133245 (parse5, GHSA-wp8c-jm64-5g84) is ignored in package.json
+      # (pnpm.auditConfig.ignoreCves). parse5 7.x has no patch, and parse5 8 is
+      # ESM-only; it is pulled in by jsdom 25, pinned because newer jsdom breaks
+      # share pages on Vercel. The sanitizer only gets well-formed input
+      # (apps/site/lib/markdown.ts). Remove the ignore once the sanitizer no
+      # longer needs jsdom 25.
       - name: Dependency audit
         run: docker run --rm serenity-canvas-ci:latest pnpm audit --audit-level=high
 

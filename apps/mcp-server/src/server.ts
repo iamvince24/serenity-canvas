@@ -14,6 +14,8 @@ export function createServer(getContext: () => McpContext): McpServer {
     },
     {
       instructions: CANVAS_LAYOUT_INSTRUCTIONS,
+      // Bound tool-call payloads (GHSA-46jr-4wx8-v453); the SDK default is unlimited.
+      maxToolInputElements: 5000,
     },
   );
 
