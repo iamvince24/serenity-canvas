@@ -381,6 +381,23 @@ describe("repositories", () => {
     ]);
   });
 
+  it("NodeRepository.getImageNodesForBoard ignores image_path of other boards", async () => {
+    const assetId = "asset-1";
+    await NodeRepository.bulkPut("board-copy", [
+      createImageNode("image-node-1", assetId),
+    ]);
+    await FileRepository.bulkPut("board-source", [
+      createFile("file-1", { asset_id: assetId, image_path: "user/asset-1" }),
+    ]);
+    await FileRepository.bulkPut("board-copy", [
+      createFile("file-2", { asset_id: assetId, image_path: null }),
+    ]);
+
+    await expect(
+      NodeRepository.getImageNodesForBoard("board-copy"),
+    ).resolves.toEqual([{ nodeId: "image-node-1", assetId, imagePath: null }]);
+  });
+
   it("FileRepository.updateImagePathByAssetId updates all matching rows", async () => {
     const boardId = "board-a";
     const targetAssetId = "asset-1";

@@ -24,6 +24,7 @@ function renderSidebar(overrides: Partial<SidebarProps> = {}) {
   const onCreateBoard = vi.fn();
   const onRenameBoard = vi.fn();
   const onDeleteBoard = vi.fn();
+  const onDuplicateBoard = vi.fn();
 
   const props: SidebarProps = {
     isOpen: true,
@@ -34,6 +35,8 @@ function renderSidebar(overrides: Partial<SidebarProps> = {}) {
     onCreateBoard,
     onRenameBoard,
     onDeleteBoard,
+    onDuplicateBoard,
+    duplicatingBoardIds: [],
     ...overrides,
   };
 
@@ -56,6 +59,7 @@ function renderSidebar(overrides: Partial<SidebarProps> = {}) {
     onCreateBoard,
     onRenameBoard,
     onDeleteBoard,
+    onDuplicateBoard,
   };
 }
 
@@ -77,6 +81,8 @@ describe("Sidebar", () => {
           onCreateBoard={vi.fn()}
           onRenameBoard={vi.fn()}
           onDeleteBoard={vi.fn()}
+          onDuplicateBoard={vi.fn()}
+          duplicatingBoardIds={[]}
         />
       </MemoryRouter>,
     );
@@ -98,6 +104,8 @@ describe("Sidebar", () => {
           onCreateBoard={vi.fn()}
           onRenameBoard={vi.fn()}
           onDeleteBoard={vi.fn()}
+          onDuplicateBoard={vi.fn()}
+          duplicatingBoardIds={[]}
         />
       </MemoryRouter>,
     );
@@ -617,4 +625,130 @@ describe("Sidebar 白板搜尋", () => {
       expect(screen.getByText("sidebar.search.noResults")).toBeTruthy();
     },
   );
+});
+
+describe("Sidebar 複製白板", () => {
+  function item(label: string) {
+    return screen.getByText(label);
+  }
+
+  function isDisabled(label: string) {
+    return item(label).getAttribute("data-disabled") !== null;
+  }
+
+  it("「複製」在「重新命名」下方，按下後關閉選單並呼叫，不開啟該白板", async () => {
+    const { onDuplicateBoard, onSelectBoard } = renderSidebar();
+    openBoardMenu("Board 2");
+
+    const labels = screen
+      .getAllByRole("menuitem")
+      .map((element) => element.textContent);
+    expect(labels).toEqual([
+      "sidebar.rename",
+      "sidebar.duplicate",
+      "sidebar.delete",
+    ]);
+    fireEvent.click(item("sidebar.duplicate"));
+
+    expect(onDuplicateBoard).toHaveBeenCalledWith("board-2");
+    expect(onSelectBoard).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.queryByText("sidebar.duplicate")).toBeNull();
+    });
+  });
+
+  it.each(["Enter", " "])(
+    "鍵盤在「複製」按 %j 只呼叫複製，不開啟該白板",
+    (key) => {
+      const { onDuplicateBoard, onSelectBoard } = renderSidebar();
+      openBoardMenu("Board 2");
+
+      fireEvent.keyDown(item("sidebar.duplicate"), { key });
+
+      expect(onDuplicateBoard).toHaveBeenCalledTimes(1);
+      expect(onDuplicateBoard).toHaveBeenCalledWith("board-2");
+      expect(onSelectBoard).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["sidebar.rename", "sidebar.delete"])(
+    "鍵盤在 %s 按 Enter 不開啟該白板",
+    (label) => {
+      const { onSelectBoard } = renderSidebar();
+      openBoardMenu("Board 2");
+
+      fireEvent.keyDown(item(label), { key: "Enter" });
+
+      expect(onSelectBoard).not.toHaveBeenCalled();
+    },
+  );
+
+  it("鍵盤在「…」按鈕按 Enter 開啟選單，不開啟該白板", () => {
+    const { onSelectBoard } = renderSidebar();
+
+    fireEvent.keyDown(
+      screen.getAllByRole("button", { name: "sidebar.boardMenu" })[1],
+      { key: "Enter" },
+    );
+
+    expect(item("sidebar.duplicate")).toBeTruthy();
+    expect(onSelectBoard).not.toHaveBeenCalled();
+  });
+
+  it.each(["Enter", " "])("白板列本身按 %j 仍會選取", (key) => {
+    const { onSelectBoard } = renderSidebar();
+    const row = screen.getByText("Board 2").closest('[role="button"]');
+    if (!row) {
+      throw new Error("row not found");
+    }
+
+    fireEvent.keyDown(row, { key });
+
+    expect(onSelectBoard).toHaveBeenCalledWith("board-2");
+  });
+
+  it("複製中的那一列顯示「複製中」，只停用複製與刪除", () => {
+    const { onDuplicateBoard } = renderSidebar({
+      duplicatingBoardIds: ["board-1"],
+    });
+    const row = screen.getByText("Board 1").closest('[role="button"]');
+    expect(row?.textContent).toContain("sidebar.duplicating");
+    expect(screen.getAllByText("0")).toHaveLength(1);
+
+    openBoardMenu("Board 1");
+
+    expect(isDisabled("sidebar.duplicate")).toBe(true);
+    expect(isDisabled("sidebar.delete")).toBe(true);
+    expect(isDisabled("sidebar.rename")).toBe(false);
+    fireEvent.click(item("sidebar.duplicate"));
+    expect(onDuplicateBoard).not.toHaveBeenCalled();
+  });
+
+  it("別塊白板的三個選項照常", () => {
+    renderSidebar({ duplicatingBoardIds: ["board-1"] });
+    openBoardMenu("Board 2");
+
+    expect(isDisabled("sidebar.rename")).toBe(false);
+    expect(isDisabled("sidebar.duplicate")).toBe(false);
+    expect(isDisabled("sidebar.delete")).toBe(false);
+  });
+
+  it("只有一塊白板時仍可複製", () => {
+    renderSidebar({ boards: makeBoards("Only") });
+    openBoardMenu("Only");
+
+    expect(isDisabled("sidebar.duplicate")).toBe(false);
+    expect(isDisabled("sidebar.delete")).toBe(true);
+  });
+
+  it("搜尋中複製保留搜尋文字", () => {
+    const { onDuplicateBoard } = renderSidebar();
+    typeQuery("Board 2");
+    openBoardMenu("Board 2");
+
+    fireEvent.click(item("sidebar.duplicate"));
+
+    expect(onDuplicateBoard).toHaveBeenCalledWith("board-2");
+    expect(getSearchInput().value).toBe("Board 2");
+  });
 });

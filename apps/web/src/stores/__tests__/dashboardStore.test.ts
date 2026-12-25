@@ -9,6 +9,10 @@ const {
   boardDelete,
   pullBoardList,
   pullWithConflictDetection,
+  renameBoardRemote,
+  duplicateInCloud,
+  nodeCountForBoard,
+  deleteBoardRemote,
 } = vi.hoisted(() => ({
   nodeDeleteAllForBoard: vi.fn(),
   nodeGetAllForBoard: vi.fn(),
@@ -18,12 +22,21 @@ const {
   boardDelete: vi.fn(),
   pullBoardList: vi.fn(),
   pullWithConflictDetection: vi.fn(),
+  renameBoardRemote: vi.fn(),
+  duplicateInCloud: vi.fn(),
+  nodeCountForBoard: vi.fn(),
+  deleteBoardRemote: vi.fn(),
+}));
+
+vi.mock("@/services/boardDuplicateService", () => ({
+  duplicateBoard: duplicateInCloud,
 }));
 
 vi.mock("../../db/repositories", () => ({
   NodeRepository: {
     deleteAllForBoard: nodeDeleteAllForBoard,
     getAllForBoard: nodeGetAllForBoard,
+    countForBoard: nodeCountForBoard,
   },
   EdgeRepository: {
     deleteAllForBoard: edgeDeleteAllForBoard,
@@ -44,11 +57,15 @@ vi.mock("../../services/syncService", () => ({
     pullBoardList,
     pullWithConflictDetection,
     pushBoard: vi.fn(),
-    renameBoardRemote: vi.fn(),
-    deleteBoard: vi.fn(),
+    renameBoardRemote,
+    deleteBoard: deleteBoardRemote,
   },
 }));
 
+import type {
+  DuplicateBoardParams,
+  DuplicateOutcome,
+} from "../../services/boardDuplicateService";
 import { useAuthStore } from "../authStore";
 import {
   ACTIVE_BOARD_STORAGE_KEY,
@@ -63,6 +80,7 @@ function resetStore() {
     boards: [],
     activeBoardId: null,
     source: "local",
+    duplicatingBoardIds: [],
   });
   useAuthStore.setState({ user: null });
 }
@@ -503,5 +521,274 @@ describe("dashboardStore", () => {
       expect(useDashboardStore.getState().boards[0]?.nodeCount).toBe(2);
     });
     expect(useDashboardStore.getState().source).toBe("local");
+  });
+});
+
+describe("dashboardStore duplicateBoard", () => {
+  const success: DuplicateOutcome = {
+    status: "success",
+    title: "複本：A",
+    missingImages: 0,
+  };
+
+  function signIn(id: string) {
+    useAuthStore.setState({
+      user: { id } as NonNullable<
+        ReturnType<typeof useAuthStore.getState>["user"]
+      >,
+    });
+  }
+
+  function seedBoards(sourceId: string, source: "local" | "remote" = "remote") {
+    useDashboardStore.setState({
+      boards: [
+        { id: "b", title: "B", createdAt: 2, updatedAt: 2, nodeCount: 0 },
+        { id: sourceId, title: "A", createdAt: 1, updatedAt: 1, nodeCount: 3 },
+      ],
+      activeBoardId: "b",
+      source,
+    });
+  }
+
+  function deferOutcome() {
+    let resolve: (outcome: DuplicateOutcome) => void = () => {};
+    duplicateInCloud.mockReturnValue(
+      new Promise<DuplicateOutcome>((done) => {
+        resolve = done;
+      }),
+    );
+    return (outcome: DuplicateOutcome) => resolve(outcome);
+  }
+
+  function sentParams(call: number): DuplicateBoardParams {
+    return duplicateInCloud.mock.calls[call][0] as DuplicateBoardParams;
+  }
+
+  const duplicate = (id: string) =>
+    useDashboardStore.getState().duplicateBoard(id, "複本：");
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetStore();
+    signIn("user-1");
+    duplicateInCloud.mockReset().mockResolvedValue(success);
+    nodeCountForBoard.mockReset().mockResolvedValue(3);
+    renameBoardRemote.mockReset().mockResolvedValue(undefined);
+    deleteBoardRemote.mockReset().mockResolvedValue(undefined);
+    nodeDeleteAllForBoard.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("成功時把複本放到最上面並切過去", async () => {
+    seedBoards("a");
+
+    await expect(duplicate("a")).resolves.toEqual(success);
+
+    const { boards, activeBoardId, duplicatingBoardIds } =
+      useDashboardStore.getState();
+    const newId = sentParams(0).newId;
+    expect(boards.map((board) => board.title)).toEqual(["複本：A", "B", "A"]);
+    expect(boards[0]).toMatchObject({ id: newId, nodeCount: 3 });
+    expect(activeBoardId).toBe(newId);
+    expect(localStorage.getItem(ACTIVE_BOARD_STORAGE_KEY)).toBe(newId);
+    expect(localStorage.getItem(BOARDS_STORAGE_KEY)).toBeNull();
+    expect(duplicatingBoardIds).toEqual([]);
+  });
+
+  it("讀不到雲端名稱時用前綴組名稱，local 模式寫 localStorage", async () => {
+    seedBoards("a", "local");
+    duplicateInCloud.mockResolvedValue({ ...success, title: null });
+
+    await duplicate("a");
+
+    const persisted = JSON.parse(
+      localStorage.getItem(BOARDS_STORAGE_KEY) ?? "[]",
+    ) as { title: string }[];
+    expect(persisted[0].title).toBe("複本：A");
+  });
+
+  it("清單已有同一個 id 時取代而不是多一筆", async () => {
+    seedBoards("a");
+    duplicateInCloud.mockImplementation(
+      async ({ newId }: DuplicateBoardParams) => {
+        useDashboardStore.setState((state) => ({
+          boards: [
+            ...state.boards,
+            {
+              id: newId,
+              title: "舊",
+              createdAt: 1,
+              updatedAt: 1,
+              nodeCount: 0,
+            },
+          ],
+        }));
+        return success;
+      },
+    );
+
+    await duplicate("a");
+
+    expect(
+      useDashboardStore.getState().boards.map((board) => board.title),
+    ).toEqual(["複本：A", "B", "A"]);
+  });
+
+  it("清單有比本機現在晚的白板時，複本仍在最上面", async () => {
+    seedBoards("a");
+    const future = Date.now() + 60_000;
+    useDashboardStore.setState((state) => ({
+      boards: state.boards.map((board) =>
+        board.id === "b" ? { ...board, updatedAt: future } : board,
+      ),
+    }));
+
+    await duplicate("a");
+
+    const [copy] = useDashboardStore.getState().boards;
+    expect(copy.title).toBe("複本：A");
+    expect(copy.updatedAt).toBe(future + 1);
+  });
+
+  it("進行中記錄 id，同一塊重複觸發不再送出，別塊照常", async () => {
+    seedBoards("a");
+    const finish = deferOutcome();
+
+    const first = duplicate("a");
+    await expect(duplicate("a")).resolves.toBeNull();
+    const other = duplicate("b");
+
+    expect(useDashboardStore.getState().duplicatingBoardIds).toEqual([
+      "a",
+      "b",
+    ]);
+    expect(duplicateInCloud).toHaveBeenCalledTimes(2);
+    finish({ status: "failed" });
+    await Promise.all([first, other]);
+    expect(useDashboardStore.getState().duplicatingBoardIds).toEqual([]);
+  });
+
+  it.each([{ status: "failed" }, { status: "offline" }] as const)(
+    "$status 時不動清單",
+    async (outcome) => {
+      seedBoards("a");
+      duplicateInCloud.mockResolvedValue(outcome);
+
+      await expect(duplicate("a")).resolves.toEqual(outcome);
+
+      const state = useDashboardStore.getState();
+      expect(state.boards).toHaveLength(2);
+      expect(state.activeBoardId).toBe("b");
+      expect(state.duplicatingBoardIds).toEqual([]);
+    },
+  );
+
+  it("沒登入或清單沒有這塊時回 null", async () => {
+    seedBoards("a");
+    await expect(duplicate("missing")).resolves.toBeNull();
+    useAuthStore.setState({ user: null });
+    await expect(duplicate("a")).resolves.toBeNull();
+
+    expect(duplicateInCloud).not.toHaveBeenCalled();
+  });
+
+  it.each([null, "user-2"])(
+    "回來時登入者變成 %s：回 null、不動清單",
+    async (nextUser) => {
+      seedBoards("a");
+      const finish = deferOutcome();
+      const pending = duplicate("a");
+
+      if (nextUser) {
+        signIn(nextUser);
+      } else {
+        useAuthStore.setState({ user: null });
+      }
+      finish(success);
+
+      await expect(pending).resolves.toBeNull();
+      const state = useDashboardStore.getState();
+      expect(state.boards).toHaveLength(2);
+      expect(state.activeBoardId).toBe("b");
+      expect(state.duplicatingBoardIds).toEqual([]);
+    },
+  );
+
+  it("改名請求失敗時第一次複製補送，成功後第二次不再送", async () => {
+    seedBoards("retry");
+    renameBoardRemote.mockRejectedValue(new Error("offline"));
+    duplicateInCloud.mockImplementation(
+      async ({ onTitleConfirmed }: DuplicateBoardParams) => {
+        onTitleConfirmed?.();
+        return success;
+      },
+    );
+
+    useDashboardStore.getState().renameBoard("retry", "A2");
+    await duplicate("retry");
+    await duplicate("retry");
+
+    expect(sentParams(0).unconfirmedTitle).toBe("A2");
+    expect(sentParams(1).unconfirmedTitle).toBeUndefined();
+  });
+
+  it("改名成功後複製不送名稱", async () => {
+    seedBoards("renamed");
+
+    useDashboardStore.getState().renameBoard("renamed", "A2");
+    await Promise.resolve();
+    await duplicate("renamed");
+
+    expect(sentParams(0).unconfirmedTitle).toBeUndefined();
+  });
+
+  it("較早的改名成功不會清掉還沒確認的新名稱", async () => {
+    seedBoards("twice");
+    renameBoardRemote
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("offline"));
+
+    useDashboardStore.getState().renameBoard("twice", "A2");
+    useDashboardStore.getState().renameBoard("twice", "A3");
+    await Promise.resolve();
+    await duplicate("twice");
+
+    expect(sentParams(0).unconfirmedTitle).toBe("A3");
+  });
+
+  it("清單套用雲端資料後丟掉還沒確認的名稱", async () => {
+    seedBoards("reloaded");
+    renameBoardRemote.mockRejectedValue(new Error("offline"));
+    pullBoardList.mockResolvedValue([
+      {
+        id: "reloaded",
+        title: "別台改的名稱",
+        createdAt: 1,
+        updatedAt: 1,
+        nodeCount: 0,
+      },
+    ]);
+    useDashboardStore.getState().renameBoard("reloaded", "A2");
+
+    useDashboardStore.getState().loadBoards();
+    await vi.waitFor(() => {
+      expect(useDashboardStore.getState().boards[0]?.title).toBe(
+        "別台改的名稱",
+      );
+    });
+    await duplicate("reloaded");
+
+    expect(sentParams(0).unconfirmedTitle).toBeUndefined();
+  });
+
+  it("刪除白板會丟掉它還沒確認的名稱", async () => {
+    seedBoards("gone");
+    renameBoardRemote.mockRejectedValue(new Error("offline"));
+    useDashboardStore.getState().renameBoard("gone", "A2");
+
+    useDashboardStore.getState().deleteBoard("gone");
+    seedBoards("gone");
+    await duplicate("gone");
+
+    expect(sentParams(0).unconfirmedTitle).toBeUndefined();
   });
 });

@@ -5,6 +5,7 @@ import { Sidebar } from "../components/layout/Sidebar";
 import { useDashboardKeyboard } from "../hooks/useDashboardKeyboard";
 import { removeBoardSnapshot } from "../stores/boardSnapshotStorage";
 import { useDashboardStore } from "../stores/dashboardStore";
+import { useSyncNoticeStore } from "../stores/syncNoticeStore";
 import { CanvasPage } from "./CanvasPage";
 
 const SIDEBAR_OPEN_STORAGE_KEY = "serenity-canvas:sidebar-open";
@@ -16,16 +17,43 @@ function DashboardSidebar({
   isOpen: boolean;
   setIsOpen: (nextIsOpen: boolean) => void;
 }) {
+  const { t } = useTranslation();
   const boards = useDashboardStore((state) => state.boards);
   const activeBoardId = useDashboardStore((state) => state.activeBoardId);
   const setActiveBoardId = useDashboardStore((state) => state.setActiveBoardId);
   const createBoard = useDashboardStore((state) => state.createBoard);
   const renameBoard = useDashboardStore((state) => state.renameBoard);
   const deleteBoard = useDashboardStore((state) => state.deleteBoard);
+  const duplicateBoard = useDashboardStore((state) => state.duplicateBoard);
+  const duplicatingBoardIds = useDashboardStore(
+    (state) => state.duplicatingBoardIds,
+  );
+  const showWarning = useSyncNoticeStore((state) => state.showWarning);
 
   const handleDeleteBoard = (id: string) => {
     deleteBoard(id);
     removeBoardSnapshot(id);
+  };
+
+  const handleDuplicateBoard = async (id: string) => {
+    const outcome = await duplicateBoard(id, t("sidebar.duplicateTitlePrefix"));
+
+    if (outcome?.status === "offline") {
+      showWarning(
+        t("duplicateNotice.offline"),
+        t("duplicateNotice.offlineTitle"),
+      );
+    } else if (outcome?.status === "failed") {
+      showWarning(
+        t("duplicateNotice.failed"),
+        t("duplicateNotice.failedTitle"),
+      );
+    } else if (outcome?.status === "success" && outcome.missingImages > 0) {
+      showWarning(
+        t("duplicateNotice.missing"),
+        t("duplicateNotice.missingTitle"),
+      );
+    }
   };
 
   return (
@@ -38,6 +66,8 @@ function DashboardSidebar({
       onCreateBoard={createBoard}
       onRenameBoard={renameBoard}
       onDeleteBoard={handleDeleteBoard}
+      onDuplicateBoard={handleDuplicateBoard}
+      duplicatingBoardIds={duplicatingBoardIds}
     />
   );
 }

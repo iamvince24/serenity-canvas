@@ -42,24 +42,30 @@ export interface SidebarProps {
   onCreateBoard: (title: string) => void;
   onRenameBoard: (id: string, title: string) => void;
   onDeleteBoard: (id: string) => void;
+  onDuplicateBoard: (id: string) => void;
+  duplicatingBoardIds: string[];
 }
 
 type BoardRowProps = {
   board: Board;
   activeBoardId: string | undefined;
   canDelete: boolean;
+  isDuplicating: boolean;
   onSelectBoard: (id: string) => void;
   onRenameBoard: (id: string, title: string) => void;
   onDeleteBoard: (id: string) => void;
+  onDuplicateBoard: (id: string) => void;
 };
 
 function BoardRow({
   board,
   activeBoardId,
   canDelete,
+  isDuplicating,
   onSelectBoard,
   onRenameBoard,
   onDeleteBoard,
+  onDuplicateBoard,
 }: BoardRowProps) {
   const { t } = useTranslation();
   const isActive = board.id === activeBoardId;
@@ -147,6 +153,10 @@ function BoardRow({
         }}
         onClick={handleSelect}
         onKeyDown={(event) => {
+          // Keys bubbling up from the menu button or menu items are theirs.
+          if (event.target !== event.currentTarget) {
+            return;
+          }
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             handleSelect();
@@ -188,7 +198,7 @@ function BoardRow({
           <>
             <span className="min-w-0 flex-1 truncate">{board.title}</span>
             <span className="shrink-0 text-[11px] tabular-nums text-[#A3A29D]">
-              {board.nodeCount}
+              {isDuplicating ? t("sidebar.duplicating") : board.nodeCount}
             </span>
           </>
         )}
@@ -231,13 +241,23 @@ function BoardRow({
             >
               {t("sidebar.rename")}
             </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={isDuplicating}
+              onSelect={(event) => {
+                event.preventDefault();
+                setIsMenuOpen(false);
+                onDuplicateBoard(board.id);
+              }}
+            >
+              {t("sidebar.duplicate")}
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              disabled={!canDelete}
+              disabled={!canDelete || isDuplicating}
               className="text-[#B8635A] focus:text-[#B8635A]"
               onSelect={(event) => {
                 event.preventDefault();
-                if (!canDelete) {
+                if (!canDelete || isDuplicating) {
                   return;
                 }
 
@@ -290,6 +310,8 @@ export function Sidebar({
   onCreateBoard,
   onRenameBoard,
   onDeleteBoard,
+  onDuplicateBoard,
+  duplicatingBoardIds,
 }: SidebarProps) {
   const { t } = useTranslation();
   const { isSigningOut, handleSignOut } = useSignOut();
@@ -440,9 +462,11 @@ export function Sidebar({
                         board={board}
                         activeBoardId={activeBoardId}
                         canDelete={boards.length > 1}
+                        isDuplicating={duplicatingBoardIds.includes(board.id)}
                         onSelectBoard={onSelectBoard}
                         onRenameBoard={onRenameBoard}
                         onDeleteBoard={onDeleteBoard}
+                        onDuplicateBoard={onDuplicateBoard}
                       />
                     </li>
                   ))}

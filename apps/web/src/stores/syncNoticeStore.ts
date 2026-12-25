@@ -6,17 +6,20 @@ import { create } from "zustand";
  */
 type SyncNoticeState = {
   warningMessage: string | null;
-  showWarning: (message: string) => void;
+  /** 自訂標題；null 時 toast 使用預設的同步提醒標題。 */
+  warningTitle: string | null;
+  showWarning: (message: string, title?: string) => void;
   dismissWarning: () => void;
 };
 
 export const useSyncNoticeStore = create<SyncNoticeState>((set) => ({
   warningMessage: null,
-  showWarning: (message) => {
-    set({ warningMessage: message });
+  warningTitle: null,
+  showWarning: (message, title) => {
+    set({ warningMessage: message, warningTitle: title ?? null });
   },
   dismissWarning: () => {
-    set({ warningMessage: null });
+    set({ warningMessage: null, warningTitle: null });
   },
 }));
 

@@ -10,6 +10,9 @@ const IMAGE_PULL_RETRY_INTERVAL = 5_000;
 /** 圖片 pull 快速重試上限（超過後回退至正常 30s 週期） */
 const MAX_IMAGE_PULL_RETRIES = 6;
 
+/** 一次 start 對應一份；重新 start 會換新的，舊的拉取晚回來也不會用到。 */
+type ImageBackfill = { boardId: string; done: boolean };
+
 class SyncManager {
   /** 每塊白板各自計時：切到別塊時，上一塊還沒推送的變更仍要送出。 */
   private readonly pushTimers = new Map<
@@ -25,10 +28,13 @@ class SyncManager {
   private readonly pushFailCounts = new Map<string, number>();
   private imagePullRetryCount = 0;
   private readonly maxPushRetries = 3;
+  /** 這次打開白板的補傳狀態；沒開白板時是 null。 */
+  private imageBackfill: ImageBackfill | null = null;
 
   start(boardId: string): void {
     this.stop();
     this.activeBoardId = boardId;
+    this.imageBackfill = { boardId, done: false };
     this.pushFailCounts.delete(boardId);
     console.info("[sync] start", { boardId });
 
@@ -54,6 +60,7 @@ class SyncManager {
     this.pullTimer = null;
     this.imagePullRetryTimer = null;
     this.activeBoardId = null;
+    this.imageBackfill = null;
     this.imagePullRetryCount = 0;
     console.info("[sync] stop");
 
@@ -75,7 +82,9 @@ class SyncManager {
         try {
           useSyncStatusStore.getState().setSyncing();
           console.info("[sync] pull:begin", { boardId });
+          const backfillImages = this.prepareImageBackfill(boardId);
           await syncService.pullWithConflictDetection(boardId);
+          backfillImages();
           // 圖片下載在背景執行，不阻塞文字/邊的 pull 流程
           void imageSyncService
             .pullImages(boardId)
@@ -111,6 +120,36 @@ class SyncManager {
         }
       })();
     }, 500);
+  }
+
+  /**
+   * 拉取開始前呼叫，回傳拉取成功後要執行的補傳。
+   * 每次打開白板只在第一次拉取成功時補傳一次缺的圖；
+   * 拉取期間登出或換了帳號就不補傳，避免把圖傳到別人的帳號。
+   */
+  private prepareImageBackfill(boardId: string): () => void {
+    const backfill = this.imageBackfill;
+    const userId = useAuthStore.getState().user?.id;
+
+    return () => {
+      if (
+        !backfill ||
+        backfill !== this.imageBackfill ||
+        backfill.boardId !== boardId ||
+        backfill.done
+      ) {
+        return;
+      }
+      backfill.done = true;
+      if (!userId || useAuthStore.getState().user?.id !== userId) {
+        return;
+      }
+      void imageSyncService
+        .syncImages(boardId, { notifyOnFailure: false, onlyRecorded: true })
+        .catch((error) => {
+          console.warn("[sync] image:backfill:error", { boardId, error });
+        });
+    };
   }
 
   schedulePush(boardId: string): void {
@@ -242,9 +281,11 @@ class SyncManager {
     }
 
     useSyncStatusStore.getState().setSyncing();
+    const backfillImages = this.prepareImageBackfill(this.activeBoardId);
     void syncService
       .fullSync(this.activeBoardId)
       .then(() => {
+        backfillImages();
         useSyncStatusStore.getState().setLastSync();
         useSyncStatusStore.getState().setIdle();
       })

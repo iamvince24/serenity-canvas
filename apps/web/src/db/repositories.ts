@@ -235,7 +235,12 @@ export const NodeRepository = {
     // Query by asset_id index instead of primary key (id is now UUID).
     const fileRows =
       assetIds.length > 0
-        ? await serenityDB.files.where("asset_id").anyOf(assetIds).toArray()
+        ? await serenityDB.files
+            .where("asset_id")
+            .anyOf(assetIds)
+            // 路徑是每塊白板各記一份：別塊已上傳，不代表這塊的紀錄有路徑。
+            .and((file) => file.boardId === boardId)
+            .toArray()
         : ([] as FileRow[]);
     const imagePathByAssetId = new Map<string, string | null>();
     for (const file of fileRows) {
