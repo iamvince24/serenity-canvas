@@ -1,4 +1,8 @@
 import { create } from "zustand";
+import {
+  duplicateBoard as duplicateBoardInCloud,
+  type DuplicateOutcome,
+} from "@/services/boardDuplicateService";
 import { syncService } from "@/services/syncService";
 import { useAuthStore } from "@/stores/authStore";
 import {
@@ -20,13 +24,30 @@ type DashboardStore = {
   boards: Board[];
   activeBoardId: string | null;
   source: "local" | "remote";
+  duplicatingBoardIds: string[];
   loadBoards: () => void;
   setActiveBoardId: (id: string) => void;
-  touchBoard: (id: string, patch?: { nodeCount?: number }) => void;
+  /**
+   * 內容持久化後依 updatedAt 置頂。
+   * patch.nodeCount 只在同一輪 flush 真的改了 nodes 時帶上。
+   * 只同步卡片數、不重排時用 setBoardNodeCount。
+   * 傳入 updatedAt 時，側邊欄與 IDB 用同一個時間戳。
+   */
+  touchBoard: (
+    id: string,
+    patch?: { nodeCount?: number },
+    updatedAt?: number,
+  ) => void;
+  /** 只更新卡片數。不改 updatedAt、不重排。載入或點開白板用這個。 */
   setBoardNodeCount: (id: string, nodeCount: number) => void;
   createBoard: (title: string) => string;
   renameBoard: (id: string, title: string) => void;
   deleteBoard: (id: string) => void;
+  /** 沒有執行，或回來時登入者已經換人時回 null。 */
+  duplicateBoard: (
+    id: string,
+    titlePrefix: string,
+  ) => Promise<DuplicateOutcome | null>;
 };
 
 type StoredBoard = {
@@ -36,6 +57,16 @@ type StoredBoard = {
   updatedAt: number;
   nodeCount?: unknown;
 };
+
+// 還沒確認寫進雲端的白板名稱，複製前要先補送。
+const unconfirmedTitles = new Map<string, string>();
+
+function confirmTitle(id: string, title: string): void {
+  // 送出後又改過名稱時，新的名稱還沒確認。
+  if (unconfirmedTitles.get(id) === title) {
+    unconfirmedTitles.delete(id);
+  }
+}
 
 function createBoardId(): string {
   if (
@@ -156,10 +187,11 @@ function loadBoardsFromStorage(now: number): Board[] {
   }
 }
 
-export const useDashboardStore = create<DashboardStore>((set) => ({
+export const useDashboardStore = create<DashboardStore>((set, get) => ({
   boards: [],
   activeBoardId: null,
   source: "local",
+  duplicatingBoardIds: [],
   loadBoards: () => {
     const user = useAuthStore.getState().user;
     const persistedActiveBoardId = loadPersistedActiveBoardId();
@@ -194,6 +226,10 @@ export const useDashboardStore = create<DashboardStore>((set) => ({
             nodeCount: (await NodeRepository.getAllForBoard(board.id)).length,
           })),
         );
+        // 清單改用雲端資料後，之前沒確認的名稱已經過時，複製時不能再補送。
+        for (const board of enriched) {
+          unconfirmedTitles.delete(board.id);
+        }
         let nextActiveBoardId: string | null = null;
         set((state) => {
           const preferredBoardId =
@@ -204,8 +240,22 @@ export const useDashboardStore = create<DashboardStore>((set) => ({
             ? preferredBoardId
             : (enriched[0]?.id ?? null);
           persistActiveBoardId(nextActiveBoardId);
+          const localUpdatedAt = new Map(
+            state.boards.map((board) => [board.id, board.updatedAt]),
+          );
+          // pull 回來前 touchBoard 可能已經樂觀 bump。整表替換會把順序打回舊的遠端時間。
+          const merged = enriched.map((board) => {
+            const localUpdatedAtValue = localUpdatedAt.get(board.id);
+            if (
+              localUpdatedAtValue !== undefined &&
+              localUpdatedAtValue > board.updatedAt
+            ) {
+              return { ...board, updatedAt: localUpdatedAtValue };
+            }
+            return board;
+          });
           return {
-            boards: sortBoardsByUpdatedAt(enriched),
+            boards: sortBoardsByUpdatedAt(merged),
             source: "remote",
             activeBoardId: nextActiveBoardId,
           };
@@ -249,7 +299,22 @@ export const useDashboardStore = create<DashboardStore>((set) => ({
         })();
       } catch (error) {
         console.error("載入遠端白板失敗，退回本地資料", error);
-        const boards = loadBoardsFromStorage(Date.now());
+        const stored = loadBoardsFromStorage(Date.now());
+        // remote 期間不寫 localStorage，fallback 的 nodeCount 可能是登入前的快照。
+        const boards = await Promise.all(
+          stored.map(async (board) => {
+            try {
+              const nodes = await NodeRepository.getAllForBoard(board.id);
+              return { ...board, nodeCount: nodes.length };
+            } catch (countError) {
+              console.error("fallback 重算 nodeCount 失敗", {
+                boardId: board.id,
+                error: countError,
+              });
+              return board;
+            }
+          }),
+        );
         set((state) => ({
           boards,
           source: "local",
@@ -262,8 +327,8 @@ export const useDashboardStore = create<DashboardStore>((set) => ({
     persistActiveBoardId(id);
     set({ activeBoardId: id });
   },
-  touchBoard: (id, patch) => {
-    const now = Date.now();
+  touchBoard: (id, patch, updatedAt) => {
+    const now = updatedAt ?? Date.now();
 
     set((state) => {
       const target = state.boards.find((board) => board.id === id);
@@ -378,9 +443,13 @@ export const useDashboardStore = create<DashboardStore>((set) => ({
 
     const user = useAuthStore.getState().user;
     if (user) {
-      void syncService.renameBoardRemote(id, title).catch((error) => {
-        console.error("遠端重新命名白板失敗", error);
-      });
+      unconfirmedTitles.set(id, title);
+      void syncService
+        .renameBoardRemote(id, title)
+        .then(() => confirmTitle(id, title))
+        .catch((error) => {
+          console.error("遠端重新命名白板失敗", error);
+        });
     }
   },
   deleteBoard: (id) => {
@@ -413,6 +482,7 @@ export const useDashboardStore = create<DashboardStore>((set) => ({
     if (!shouldCleanupIdb) {
       return;
     }
+    unconfirmedTitles.delete(id);
 
     const user = useAuthStore.getState().user;
     if (user) {
@@ -431,5 +501,75 @@ export const useDashboardStore = create<DashboardStore>((set) => ({
     ]).catch((error) =>
       console.error("清理已刪除白板的 IndexedDB 資料失敗", error),
     );
+  },
+  duplicateBoard: async (id, titlePrefix) => {
+    const userId = useAuthStore.getState().user?.id;
+    const sourceBoard = get().boards.find((board) => board.id === id);
+    if (!userId || !sourceBoard || get().duplicatingBoardIds.includes(id)) {
+      return null;
+    }
+
+    set((state) => ({
+      duplicatingBoardIds: [...state.duplicatingBoardIds, id],
+    }));
+
+    try {
+      const newId = createBoardId();
+      const unconfirmedTitle = unconfirmedTitles.get(id);
+      const outcome = await duplicateBoardInCloud({
+        sourceId: id,
+        newId,
+        titlePrefix,
+        unconfirmedTitle,
+        onTitleConfirmed: () => {
+          if (unconfirmedTitle !== undefined) {
+            confirmTitle(id, unconfirmedTitle);
+          }
+        },
+      });
+      // 讀不到本機卡片數時先顯示 0，打開複本後會更正。
+      const nodeCount =
+        outcome.status === "success"
+          ? await NodeRepository.countForBoard(newId).catch(() => 0)
+          : 0;
+
+      if (useAuthStore.getState().user?.id !== userId) {
+        return null;
+      }
+      if (outcome.status !== "success") {
+        return outcome;
+      }
+
+      set((state) => {
+        const now = Date.now();
+        const copy: Board = {
+          id: newId,
+          title: outcome.title ?? titlePrefix + sourceBoard.title,
+          createdAt: now,
+          // 本機時鐘可能比雲端慢，複本仍要排在最上面。
+          updatedAt: Math.max(
+            now,
+            ...state.boards.map((board) => board.updatedAt + 1),
+          ),
+          nodeCount,
+        };
+        const boards = sortBoardsByUpdatedAt([
+          ...state.boards.filter((board) => board.id !== newId),
+          copy,
+        ]);
+        if (state.source === "local") {
+          persistBoards(boards);
+        }
+        persistActiveBoardId(newId);
+        return { boards, activeBoardId: newId };
+      });
+      return outcome;
+    } finally {
+      set((state) => ({
+        duplicatingBoardIds: state.duplicatingBoardIds.filter(
+          (boardId) => boardId !== id,
+        ),
+      }));
+    }
   },
 }));

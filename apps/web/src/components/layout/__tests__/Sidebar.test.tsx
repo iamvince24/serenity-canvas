@@ -24,6 +24,7 @@ function renderSidebar(overrides: Partial<SidebarProps> = {}) {
   const onCreateBoard = vi.fn();
   const onRenameBoard = vi.fn();
   const onDeleteBoard = vi.fn();
+  const onDuplicateBoard = vi.fn();
 
   const props: SidebarProps = {
     isOpen: true,
@@ -34,21 +35,31 @@ function renderSidebar(overrides: Partial<SidebarProps> = {}) {
     onCreateBoard,
     onRenameBoard,
     onDeleteBoard,
+    onDuplicateBoard,
+    duplicatingBoardIds: [],
     ...overrides,
   };
 
-  render(
+  const view = render(
     <MemoryRouter>
       <Sidebar {...props} />
     </MemoryRouter>,
   );
 
   return {
+    unmount: view.unmount,
+    rerenderWithBoards: (nextBoards: Board[]) =>
+      view.rerender(
+        <MemoryRouter>
+          <Sidebar {...props} boards={nextBoards} />
+        </MemoryRouter>,
+      ),
     setIsOpen,
     onSelectBoard,
     onCreateBoard,
     onRenameBoard,
     onDeleteBoard,
+    onDuplicateBoard,
   };
 }
 
@@ -70,6 +81,8 @@ describe("Sidebar", () => {
           onCreateBoard={vi.fn()}
           onRenameBoard={vi.fn()}
           onDeleteBoard={vi.fn()}
+          onDuplicateBoard={vi.fn()}
+          duplicatingBoardIds={[]}
         />
       </MemoryRouter>,
     );
@@ -91,6 +104,8 @@ describe("Sidebar", () => {
           onCreateBoard={vi.fn()}
           onRenameBoard={vi.fn()}
           onDeleteBoard={vi.fn()}
+          onDuplicateBoard={vi.fn()}
+          duplicatingBoardIds={[]}
         />
       </MemoryRouter>,
     );
@@ -304,5 +319,436 @@ describe("Sidebar", () => {
     await waitFor(() => {
       expect(signOut).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+function makeBoards(...titles: string[]): Board[] {
+  return titles.map((title, index) => ({
+    id: `board-${index + 1}`,
+    title,
+    createdAt: index,
+    updatedAt: index,
+    nodeCount: 0,
+  }));
+}
+
+function getSearchInput() {
+  return screen.getByRole<HTMLInputElement>("textbox", {
+    name: "sidebar.search.placeholder",
+  });
+}
+
+function typeQuery(value: string) {
+  fireEvent.change(getSearchInput(), { target: { value } });
+}
+
+function visibleTitles(): string[] {
+  return screen
+    .queryAllByRole("listitem")
+    .map((item) => item.querySelector("span")?.textContent ?? "");
+}
+
+function openBoardMenu(title: string) {
+  const row = screen.getByText(title).closest('[role="button"]');
+  if (!row) {
+    throw new Error("row not found");
+  }
+
+  fireEvent.contextMenu(row);
+}
+
+describe("Sidebar 白板搜尋", () => {
+  const travelBoards = makeBoards("旅行計畫", "讀書筆記", "旅行照片");
+
+  it("顯示空的搜尋框，且標題列與搜尋框不在捲動區內", () => {
+    renderSidebar();
+    const input = getSearchInput();
+
+    expect(input.value).toBe("");
+    expect(input.placeholder).toBe("sidebar.search.placeholder");
+    expect(input.closest(".overflow-y-auto")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "sidebar.createBoard" })
+        .closest(".overflow-y-auto"),
+    ).toBeNull();
+    expect(screen.getByRole("list").closest(".overflow-y-auto")).not.toBeNull();
+  });
+
+  it("輸入後即時過濾並維持順序", () => {
+    renderSidebar({ boards: travelBoards });
+    typeQuery("旅行");
+
+    expect(visibleTitles()).toEqual(["旅行計畫", "旅行照片"]);
+  });
+
+  it("清空按鈕只在有文字時出現，按下後清空並把焦點放回搜尋框", () => {
+    renderSidebar({ boards: travelBoards });
+    const clearName = { name: "sidebar.search.clear" };
+    expect(screen.queryByRole("button", clearName)).toBeNull();
+
+    typeQuery("   ");
+    expect(visibleTitles()).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", clearName));
+
+    expect(getSearchInput().value).toBe("");
+    expect(visibleTitles()).toHaveLength(3);
+    expect(screen.queryByRole("button", clearName)).toBeNull();
+    expect(document.activeElement).toBe(getSearchInput());
+  });
+
+  it("沒有符合時顯示訊息，清空後消失", () => {
+    renderSidebar();
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("");
+
+    typeQuery("zzz");
+
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status.textContent).toBe("sidebar.search.noResults");
+
+    typeQuery("");
+    expect(status.textContent).toBe("");
+    expect(screen.queryByText("sidebar.search.noResults")).toBeNull();
+    expect(visibleTitles()).toEqual(["Board 1", "Board 2"]);
+  });
+
+  it("清單尚未載入時不顯示找不到訊息", () => {
+    renderSidebar({ boards: [] });
+    typeQuery("zzz");
+
+    expect(screen.queryByText("sidebar.search.noResults")).toBeNull();
+  });
+
+  it("搜尋結果裡的開啟、改名、刪除作用在該白板", () => {
+    const { onSelectBoard, onRenameBoard, onDeleteBoard } = renderSidebar({
+      boards: travelBoards,
+    });
+    typeQuery("照片");
+
+    fireEvent.click(screen.getByText("旅行照片"));
+    expect(onSelectBoard).toHaveBeenCalledWith("board-3");
+
+    openBoardMenu("旅行照片");
+    fireEvent.click(screen.getByText("sidebar.rename"));
+    const renameInput = screen.getByLabelText("sidebar.renameLabel");
+    fireEvent.change(renameInput, { target: { value: "新照片" } });
+    fireEvent.keyDown(renameInput, { key: "Enter" });
+    expect(onRenameBoard).toHaveBeenCalledWith("board-3", "新照片");
+
+    openBoardMenu("旅行照片");
+    fireEvent.click(screen.getByText("sidebar.delete"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "sidebar.deleteDialog.confirm" }),
+    );
+    expect(onDeleteBoard).toHaveBeenCalledWith("board-3");
+  });
+
+  it("只剩一筆結果但全部不只一個時仍可刪除", () => {
+    renderSidebar({ boards: travelBoards });
+    typeQuery("讀書");
+    openBoardMenu("讀書筆記");
+
+    expect(
+      screen.getByText("sidebar.delete").getAttribute("data-disabled"),
+    ).toBeNull();
+  });
+
+  it("全部只有一個白板時，搜尋中刪除仍停用", () => {
+    renderSidebar({ boards: makeBoards("Only") });
+    typeQuery("On");
+    openBoardMenu("Only");
+
+    expect(
+      screen.getByText("sidebar.delete").getAttribute("data-disabled"),
+    ).not.toBeNull();
+  });
+
+  it("改名後不再符合就從清單消失", () => {
+    const { rerenderWithBoards } = renderSidebar({ boards: travelBoards });
+    typeQuery("旅行");
+
+    rerenderWithBoards(makeBoards("出差計畫", "讀書筆記", "旅行照片"));
+
+    expect(visibleTitles()).toEqual(["旅行照片"]);
+  });
+
+  it("搜尋與清空不會切換目前白板", () => {
+    const { onSelectBoard } = renderSidebar();
+    typeQuery("Board 2");
+    fireEvent.click(
+      screen.getByRole("button", { name: "sidebar.search.clear" }),
+    );
+
+    expect(onSelectBoard).not.toHaveBeenCalled();
+  });
+
+  it("搜尋框的按鍵事件目標是 input", () => {
+    renderSidebar();
+    const targets: EventTarget[] = [];
+    const record = (event: KeyboardEvent) => {
+      if (event.target) {
+        targets.push(event.target);
+      }
+    };
+    window.addEventListener("keydown", record);
+
+    const keys = ["v", "c", " ", "Backspace", "ArrowLeft"];
+    for (const key of keys) {
+      fireEvent.keyDown(getSearchInput(), { key });
+    }
+    fireEvent.keyDown(getSearchInput(), { key: "z", metaKey: true });
+    window.removeEventListener("keydown", record);
+
+    expect(targets).toHaveLength(keys.length + 1);
+    expect(targets.every((target) => target === getSearchInput())).toBe(true);
+  });
+
+  function recordWindowKeys() {
+    const keys: string[] = [];
+    const record = (event: KeyboardEvent) => keys.push(event.key);
+    window.addEventListener("keydown", record);
+
+    return {
+      keys,
+      stop: () => window.removeEventListener("keydown", record),
+    };
+  }
+
+  it("按 Esc 清空搜尋文字、焦點不動，window 收不到", () => {
+    renderSidebar();
+    getSearchInput().focus();
+    typeQuery("Board 2");
+    const windowKeys = recordWindowKeys();
+
+    fireEvent.keyDown(getSearchInput(), { key: "Escape" });
+    windowKeys.stop();
+
+    expect(getSearchInput().value).toBe("");
+    expect(visibleTitles()).toEqual(["Board 1", "Board 2"]);
+    expect(document.activeElement).toBe(getSearchInput());
+    expect(windowKeys.keys).toEqual([]);
+  });
+
+  it("空搜尋框按 Esc，window 也收不到", () => {
+    renderSidebar();
+    const windowKeys = recordWindowKeys();
+
+    fireEvent.keyDown(getSearchInput(), { key: "Escape" });
+    windowKeys.stop();
+
+    expect(windowKeys.keys).toEqual([]);
+  });
+
+  it.each([
+    { name: "事件標記組字中", startComposition: false, isComposing: true },
+    { name: "本地組字狀態", startComposition: true, isComposing: false },
+  ])(
+    "組字中按 Esc（$name）不清空，window 收不到",
+    ({ startComposition, isComposing }) => {
+      renderSidebar({ boards: makeBoards("專案計畫", "讀書筆記") });
+      typeQuery("專");
+      if (startComposition) {
+        fireEvent.compositionStart(getSearchInput());
+      }
+      const windowKeys = recordWindowKeys();
+
+      fireEvent.keyDown(getSearchInput(), { key: "Escape", isComposing });
+      windowKeys.stop();
+
+      expect(getSearchInput().value).toBe("專");
+      expect(windowKeys.keys).toEqual([]);
+    },
+  );
+
+  it("Esc 以外的按鍵 window 仍收得到", () => {
+    renderSidebar();
+    const windowKeys = recordWindowKeys();
+
+    fireEvent.keyDown(getSearchInput(), { key: "Enter" });
+    fireEvent.keyDown(getSearchInput(), { key: "\\", metaKey: true });
+    windowKeys.stop();
+
+    expect(windowKeys.keys).toEqual(["Enter", "\\"]);
+  });
+
+  it("重新掛載後搜尋框是空的", () => {
+    const { unmount } = renderSidebar();
+    typeQuery("Board 2");
+    unmount();
+
+    renderSidebar();
+
+    expect(getSearchInput().value).toBe("");
+    expect(visibleTitles()).toEqual(["Board 1", "Board 2"]);
+  });
+
+  it("按 + 會先清空搜尋再建立白板", () => {
+    const { onCreateBoard } = renderSidebar();
+    typeQuery("Board 2");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "sidebar.createBoard" }),
+    );
+
+    expect(onCreateBoard).toHaveBeenCalledWith("sidebar.defaultBoardTitle");
+    expect(getSearchInput().value).toBe("");
+    expect(visibleTitles()).toEqual(["Board 1", "Board 2"]);
+  });
+
+  it("組字中忽略未成字注音，送出後用完整文字", () => {
+    renderSidebar({ boards: makeBoards("專案計畫", "讀書筆記") });
+    fireEvent.compositionStart(getSearchInput());
+
+    typeQuery("ㄓ");
+    expect(visibleTitles()).toEqual(["專案計畫", "讀書筆記"]);
+    expect(screen.queryByText("sidebar.search.noResults")).toBeNull();
+
+    typeQuery("專ㄢ");
+    expect(visibleTitles()).toEqual(["專案計畫"]);
+
+    fireEvent.compositionEnd(getSearchInput());
+    expect(screen.getByText("sidebar.search.noResults")).toBeTruthy();
+  });
+
+  it.each(["sidebar.search.clear", "sidebar.createBoard"])(
+    "按下 %s 會一併清掉組字狀態",
+    (buttonName) => {
+      renderSidebar();
+      fireEvent.compositionStart(getSearchInput());
+      typeQuery("ㄓ");
+
+      fireEvent.click(screen.getByRole("button", { name: buttonName }));
+      typeQuery("ㄓ");
+
+      expect(screen.getByText("sidebar.search.noResults")).toBeTruthy();
+    },
+  );
+});
+
+describe("Sidebar 複製白板", () => {
+  function item(label: string) {
+    return screen.getByText(label);
+  }
+
+  function isDisabled(label: string) {
+    return item(label).getAttribute("data-disabled") !== null;
+  }
+
+  it("「複製」在「重新命名」下方，按下後關閉選單並呼叫，不開啟該白板", async () => {
+    const { onDuplicateBoard, onSelectBoard } = renderSidebar();
+    openBoardMenu("Board 2");
+
+    const labels = screen
+      .getAllByRole("menuitem")
+      .map((element) => element.textContent);
+    expect(labels).toEqual([
+      "sidebar.rename",
+      "sidebar.duplicate",
+      "sidebar.delete",
+    ]);
+    fireEvent.click(item("sidebar.duplicate"));
+
+    expect(onDuplicateBoard).toHaveBeenCalledWith("board-2");
+    expect(onSelectBoard).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.queryByText("sidebar.duplicate")).toBeNull();
+    });
+  });
+
+  it.each(["Enter", " "])(
+    "鍵盤在「複製」按 %j 只呼叫複製，不開啟該白板",
+    (key) => {
+      const { onDuplicateBoard, onSelectBoard } = renderSidebar();
+      openBoardMenu("Board 2");
+
+      fireEvent.keyDown(item("sidebar.duplicate"), { key });
+
+      expect(onDuplicateBoard).toHaveBeenCalledTimes(1);
+      expect(onDuplicateBoard).toHaveBeenCalledWith("board-2");
+      expect(onSelectBoard).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["sidebar.rename", "sidebar.delete"])(
+    "鍵盤在 %s 按 Enter 不開啟該白板",
+    (label) => {
+      const { onSelectBoard } = renderSidebar();
+      openBoardMenu("Board 2");
+
+      fireEvent.keyDown(item(label), { key: "Enter" });
+
+      expect(onSelectBoard).not.toHaveBeenCalled();
+    },
+  );
+
+  it("鍵盤在「…」按鈕按 Enter 開啟選單，不開啟該白板", () => {
+    const { onSelectBoard } = renderSidebar();
+
+    fireEvent.keyDown(
+      screen.getAllByRole("button", { name: "sidebar.boardMenu" })[1],
+      { key: "Enter" },
+    );
+
+    expect(item("sidebar.duplicate")).toBeTruthy();
+    expect(onSelectBoard).not.toHaveBeenCalled();
+  });
+
+  it.each(["Enter", " "])("白板列本身按 %j 仍會選取", (key) => {
+    const { onSelectBoard } = renderSidebar();
+    const row = screen.getByText("Board 2").closest('[role="button"]');
+    if (!row) {
+      throw new Error("row not found");
+    }
+
+    fireEvent.keyDown(row, { key });
+
+    expect(onSelectBoard).toHaveBeenCalledWith("board-2");
+  });
+
+  it("複製中的那一列顯示「複製中」，只停用複製與刪除", () => {
+    const { onDuplicateBoard } = renderSidebar({
+      duplicatingBoardIds: ["board-1"],
+    });
+    const row = screen.getByText("Board 1").closest('[role="button"]');
+    expect(row?.textContent).toContain("sidebar.duplicating");
+    expect(screen.getAllByText("0")).toHaveLength(1);
+
+    openBoardMenu("Board 1");
+
+    expect(isDisabled("sidebar.duplicate")).toBe(true);
+    expect(isDisabled("sidebar.delete")).toBe(true);
+    expect(isDisabled("sidebar.rename")).toBe(false);
+    fireEvent.click(item("sidebar.duplicate"));
+    expect(onDuplicateBoard).not.toHaveBeenCalled();
+  });
+
+  it("別塊白板的三個選項照常", () => {
+    renderSidebar({ duplicatingBoardIds: ["board-1"] });
+    openBoardMenu("Board 2");
+
+    expect(isDisabled("sidebar.rename")).toBe(false);
+    expect(isDisabled("sidebar.duplicate")).toBe(false);
+    expect(isDisabled("sidebar.delete")).toBe(false);
+  });
+
+  it("只有一塊白板時仍可複製", () => {
+    renderSidebar({ boards: makeBoards("Only") });
+    openBoardMenu("Only");
+
+    expect(isDisabled("sidebar.duplicate")).toBe(false);
+    expect(isDisabled("sidebar.delete")).toBe(true);
+  });
+
+  it("搜尋中複製保留搜尋文字", () => {
+    const { onDuplicateBoard } = renderSidebar();
+    typeQuery("Board 2");
+    openBoardMenu("Board 2");
+
+    fireEvent.click(item("sidebar.duplicate"));
+
+    expect(onDuplicateBoard).toHaveBeenCalledWith("board-2");
+    expect(getSearchInput().value).toBe("Board 2");
   });
 });

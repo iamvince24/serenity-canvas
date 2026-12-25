@@ -3,6 +3,7 @@ import type { CanvasNode, Edge, FileRecord } from "@/types/canvas";
 import type { DirtyRecord } from "@/db/changeTracker";
 
 const {
+  boardGetById,
   nodeGetByIds,
   edgeGetByIds,
   fileGetByIds,
@@ -23,6 +24,7 @@ const {
   canvasGetState,
   canvasSetState,
 } = vi.hoisted(() => ({
+  boardGetById: vi.fn(),
   nodeGetByIds: vi.fn(),
   edgeGetByIds: vi.fn(),
   fileGetByIds: vi.fn(),
@@ -45,18 +47,22 @@ const {
 }));
 
 vi.mock("@/db/repositories", () => ({
+  BoardRepository: {
+    getById: boardGetById,
+  },
   NodeRepository: {
     getByIds: nodeGetByIds,
     getAllForBoard: nodeGetAllForBoard,
     replaceAllForBoard: nodeReplaceAll,
     bulkPut: vi.fn(),
     bulkDelete: vi.fn(),
-    updateTimestamp: vi.fn(),
+    acknowledgePush: vi.fn(),
   },
   EdgeRepository: {
     getByIds: edgeGetByIds,
     getAllForBoard: edgeGetAllForBoard,
     replaceAllForBoard: edgeReplaceAll,
+    acknowledgePush: vi.fn(),
     bulkPut: vi.fn(),
     bulkDelete: vi.fn(),
   },
@@ -81,6 +87,7 @@ vi.mock("@/db/changeTracker", () => ({
     getPendingChanges,
     clearChanges,
     markDirty: vi.fn(),
+    acknowledgePush: vi.fn(),
   },
 }));
 
@@ -179,15 +186,26 @@ function makeDirty(
   };
 }
 
+/** 支援分頁讀取：排序後一次回傳全部資料列。 */
+function pageable<T extends { data: unknown[]; error: null }>(result: T) {
+  return {
+    ...result,
+    order: () => ({ ...result, count: result.data.length }),
+  };
+}
+
 /** 建立一個預設的 supabase.from() 回傳，支援 select/upsert/update/delete 等鏈式呼叫 */
 function makeDefaultFromMock() {
   const chainable = {
     select: () => ({
-      eq: () => ({
-        data: [],
-        error: null,
-        single: () => ({ data: null, error: null }),
-      }),
+      eq: () =>
+        pageable({
+          data: [],
+          error: null,
+          single: () => ({ data: null, error: null }),
+          maybeSingle: () => ({ data: null, error: null }),
+        }),
+      in: () => ({ data: [], error: null }),
       single: () => ({ data: null, error: null }),
     }),
     upsert: () => ({
@@ -222,6 +240,12 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
     fileReplaceAll.mockResolvedValue(undefined);
     groupReplaceAll.mockResolvedValue(undefined);
     clearChanges.mockResolvedValue(undefined);
+    boardGetById.mockResolvedValue({
+      id: "board-1",
+      nodeOrder: [],
+      nodeCount: 0,
+      updatedAt: 1,
+    });
     supabaseMockFrom.mockImplementation(() => makeDefaultFromMock());
   });
 
@@ -249,33 +273,35 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
         return {
           ...base,
           select: () => ({
-            eq: () => ({
-              data: remoteNodes.map((n) => ({
-                id: n.id,
-                board_id: "board-1",
-                type: n.type,
-                x: n.x,
-                y: n.y,
-                width: n.width,
-                height: n.height,
-                color: n.color,
-                content:
-                  n.type === "text"
-                    ? {
-                        content_markdown: n.contentMarkdown,
-                        height_mode: n.heightMode,
-                      }
-                    : {
-                        caption: n.content,
-                        asset_id: n.asset_id,
-                        height_mode: n.heightMode,
-                      },
-                updated_at: n.updatedAt
-                  ? new Date(n.updatedAt).toISOString()
-                  : new Date().toISOString(),
-              })),
-              error: null,
-            }),
+            in: () => ({ data: [], error: null }),
+            eq: () =>
+              pageable({
+                data: remoteNodes.map((n) => ({
+                  id: n.id,
+                  board_id: "board-1",
+                  type: n.type,
+                  x: n.x,
+                  y: n.y,
+                  width: n.width,
+                  height: n.height,
+                  color: n.color,
+                  content:
+                    n.type === "text"
+                      ? {
+                          content_markdown: n.contentMarkdown,
+                          height_mode: n.heightMode,
+                        }
+                      : {
+                          caption: n.content,
+                          asset_id: n.asset_id,
+                          height_mode: n.heightMode,
+                        },
+                  updated_at: n.updatedAt
+                    ? new Date(n.updatedAt).toISOString()
+                    : new Date().toISOString(),
+                })),
+                error: null,
+              }),
           }),
         };
       }
@@ -283,22 +309,24 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
         return {
           ...base,
           select: () => ({
-            eq: () => ({
-              data: remoteEdges.map((e) => ({
-                id: e.id,
-                board_id: "board-1",
-                source_id: e.fromNode,
-                target_id: e.toNode,
-                direction: e.direction,
-                label: e.label,
-                line_style: e.lineStyle,
-                color: e.color,
-                updated_at: e.updatedAt
-                  ? new Date(e.updatedAt).toISOString()
-                  : new Date().toISOString(),
-              })),
-              error: null,
-            }),
+            in: () => ({ data: [], error: null }),
+            eq: () =>
+              pageable({
+                data: remoteEdges.map((e) => ({
+                  id: e.id,
+                  board_id: "board-1",
+                  source_id: e.fromNode,
+                  target_id: e.toNode,
+                  direction: e.direction,
+                  label: e.label,
+                  line_style: e.lineStyle,
+                  color: e.color,
+                  updated_at: e.updatedAt
+                    ? new Date(e.updatedAt).toISOString()
+                    : new Date().toISOString(),
+                })),
+                error: null,
+              }),
           }),
         };
       }
@@ -306,21 +334,23 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
         return {
           ...base,
           select: () => ({
-            eq: () => ({
-              data: remoteFiles.map((f) => ({
-                id: f.id,
-                board_id: "board-1",
-                mime_type: f.mime_type,
-                original_width: f.original_width,
-                original_height: f.original_height,
-                size_bytes: f.byte_size,
-                created_at: new Date(f.created_at).toISOString(),
-                updated_at: f.updatedAt
-                  ? new Date(f.updatedAt).toISOString()
-                  : new Date().toISOString(),
-              })),
-              error: null,
-            }),
+            in: () => ({ data: [], error: null }),
+            eq: () =>
+              pageable({
+                data: remoteFiles.map((f) => ({
+                  id: f.id,
+                  board_id: "board-1",
+                  mime_type: f.mime_type,
+                  original_width: f.original_width,
+                  original_height: f.original_height,
+                  size_bytes: f.byte_size,
+                  created_at: new Date(f.created_at).toISOString(),
+                  updated_at: f.updatedAt
+                    ? new Date(f.updatedAt).toISOString()
+                    : new Date().toISOString(),
+                })),
+                error: null,
+              }),
           }),
         };
       }
@@ -328,11 +358,13 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
         return {
           ...base,
           select: () => ({
-            eq: () => ({
-              single: () => ({ data: null, error: null }),
-              data: [],
-              error: null,
-            }),
+            in: () => ({ data: [], error: null }),
+            eq: () =>
+              pageable({
+                single: () => ({ data: null, error: null }),
+                data: [],
+                error: null,
+              }),
           }),
         };
       }
@@ -368,7 +400,10 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
       pendingChanges: [deleteChange],
     });
 
-    expect(clearChanges).toHaveBeenCalledWith("board-1");
+    expect(clearChanges).toHaveBeenCalledWith(
+      "board-1",
+      await getPendingChanges.mock.results[0]?.value,
+    );
   });
 
   it("board entity type 一律保留推送", async () => {
@@ -379,7 +414,10 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
       pendingChanges: [boardChange],
     });
 
-    expect(clearChanges).toHaveBeenCalledWith("board-1");
+    expect(clearChanges).toHaveBeenCalledWith(
+      "board-1",
+      await getPendingChanges.mock.results[0]?.value,
+    );
   });
 
   it("group entity type 一律保留推送", async () => {
@@ -391,7 +429,10 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
       localNodesByIds: [],
     });
 
-    expect(clearChanges).toHaveBeenCalledWith("board-1");
+    expect(clearChanges).toHaveBeenCalledWith(
+      "board-1",
+      await getPendingChanges.mock.results[0]?.value,
+    );
   });
 
   it("本地較新的 node upsert 保留推送", async () => {
@@ -407,7 +448,10 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
     // pushPendingChanges 會呼叫 NodeRepository.getByIds 來取得要推送的節點
     // 第一次 getByIds 是 discardStaleUpserts 用的，第二次是 pushPendingChanges 用的
     expect(nodeGetByIds).toHaveBeenCalled();
-    expect(clearChanges).toHaveBeenCalledWith("board-1");
+    expect(clearChanges).toHaveBeenCalledWith(
+      "board-1",
+      await getPendingChanges.mock.results[0]?.value,
+    );
   });
 
   it("本地較舊的 node upsert 被丟棄", async () => {
@@ -423,7 +467,10 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
     // discardStaleUpserts 過濾後 validChanges 為空，不會呼叫 pushPendingChanges
     // 但 nodeGetByIds 會被 discardStaleUpserts 呼叫一次
     expect(nodeGetByIds).toHaveBeenCalledTimes(1);
-    expect(clearChanges).toHaveBeenCalledWith("board-1");
+    expect(clearChanges).toHaveBeenCalledWith(
+      "board-1",
+      await getPendingChanges.mock.results[0]?.value,
+    );
   });
 
   it("本地時間戳相同的 upsert 被丟棄（不嚴格較新）", async () => {
@@ -438,7 +485,10 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
     });
 
     expect(nodeGetByIds).toHaveBeenCalledTimes(1);
-    expect(clearChanges).toHaveBeenCalledWith("board-1");
+    expect(clearChanges).toHaveBeenCalledWith(
+      "board-1",
+      await getPendingChanges.mock.results[0]?.value,
+    );
   });
 
   it("遠端不存在的實體（本地新建）保留推送", async () => {
@@ -452,7 +502,10 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
 
     // n-new 不在遠端 → 一定要推
     expect(nodeGetByIds).toHaveBeenCalled();
-    expect(clearChanges).toHaveBeenCalledWith("board-1");
+    expect(clearChanges).toHaveBeenCalledWith(
+      "board-1",
+      await getPendingChanges.mock.results[0]?.value,
+    );
   });
 
   it("本地找不到的實體被丟棄", async () => {
@@ -465,7 +518,10 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
     });
 
     expect(nodeGetByIds).toHaveBeenCalledTimes(1);
-    expect(clearChanges).toHaveBeenCalledWith("board-1");
+    expect(clearChanges).toHaveBeenCalledWith(
+      "board-1",
+      await getPendingChanges.mock.results[0]?.value,
+    );
   });
 
   it("edge upsert 遵循相同的過濾邏輯", async () => {
@@ -479,7 +535,10 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
     });
 
     expect(edgeGetByIds).toHaveBeenCalled();
-    expect(clearChanges).toHaveBeenCalledWith("board-1");
+    expect(clearChanges).toHaveBeenCalledWith(
+      "board-1",
+      await getPendingChanges.mock.results[0]?.value,
+    );
   });
 
   it("file upsert 遵循相同的過濾邏輯", async () => {
@@ -493,7 +552,10 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
     });
 
     expect(fileGetByIds).toHaveBeenCalled();
-    expect(clearChanges).toHaveBeenCalledWith("board-1");
+    expect(clearChanges).toHaveBeenCalledWith(
+      "board-1",
+      await getPendingChanges.mock.results[0]?.value,
+    );
   });
 
   it("混合 changes 正確分類過濾", async () => {
@@ -512,7 +574,10 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
       localNodesByIds: [localNode, localNodeNew],
     });
 
-    expect(clearChanges).toHaveBeenCalledWith("board-1");
+    expect(clearChanges).toHaveBeenCalledWith(
+      "board-1",
+      await getPendingChanges.mock.results[0]?.value,
+    );
   });
 
   it("pullWithConflictDetection 先呼叫 flushCanvasPersistence", async () => {
@@ -521,6 +586,10 @@ describe("syncService.discardStaleUpserts (via pullWithConflictDetection)", () =
       pendingChanges: [],
     });
 
-    expect(flushCanvasPersistence).toHaveBeenCalledTimes(1);
+    // 拉取前一次；合併前再一次，涵蓋拉取期間的編輯
+    expect(flushCanvasPersistence).toHaveBeenCalledTimes(2);
+    expect(flushCanvasPersistence.mock.invocationCallOrder[0]).toBeLessThan(
+      supabaseMockFrom.mock.invocationCallOrder[0] ?? 0,
+    );
   });
 });

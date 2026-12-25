@@ -2,6 +2,9 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
 import type { SidebarProps } from "../../components/layout/Sidebar";
+import { SyncNoticeToast } from "../../components/layout/SyncNoticeToast";
+import type { DuplicateOutcome } from "../../services/boardDuplicateService";
+import { useSyncNoticeStore } from "../../stores/syncNoticeStore";
 import { DashboardPage } from "../DashboardPage";
 
 const {
@@ -10,12 +13,14 @@ const {
   renameBoard,
   deleteBoard,
   removeBoardSnapshot,
+  duplicateBoard,
 } = vi.hoisted(() => ({
   loadBoards: vi.fn(),
   createBoard: vi.fn(),
   renameBoard: vi.fn(),
   deleteBoard: vi.fn(),
   removeBoardSnapshot: vi.fn(),
+  duplicateBoard: vi.fn(),
 }));
 
 let mockBoards: SidebarProps["boards"] = [];
@@ -24,15 +29,18 @@ const setActiveBoardId = vi.fn();
 let latestSidebarProps: SidebarProps | null = null;
 
 vi.mock("../../stores/dashboardStore", () => ({
-  useDashboardStore: () => ({
-    boards: mockBoards,
-    activeBoardId: mockActiveBoardId,
-    loadBoards,
-    setActiveBoardId,
-    createBoard,
-    renameBoard,
-    deleteBoard,
-  }),
+  useDashboardStore: (selector: (state: unknown) => unknown) =>
+    selector({
+      boards: mockBoards,
+      activeBoardId: mockActiveBoardId,
+      loadBoards,
+      setActiveBoardId,
+      createBoard,
+      renameBoard,
+      deleteBoard,
+      duplicateBoard,
+      duplicatingBoardIds: ["board-2"],
+    }),
 }));
 
 vi.mock("../../components/layout/Sidebar", () => ({
@@ -87,6 +95,8 @@ describe("DashboardPage", () => {
     deleteBoard.mockReset();
     removeBoardSnapshot.mockReset();
     setActiveBoardId.mockReset();
+    duplicateBoard.mockReset();
+    useSyncNoticeStore.getState().dismissWarning();
   });
 
   it("渲染 Sidebar 並傳入必要 props", () => {
@@ -142,5 +152,67 @@ describe("DashboardPage", () => {
 
     expect(deleteBoard).toHaveBeenCalledWith("board-2");
     expect(removeBoardSnapshot).toHaveBeenCalledWith("board-2");
+  });
+
+  async function duplicateFromSidebar(outcome: DuplicateOutcome | null) {
+    duplicateBoard.mockResolvedValue(outcome);
+    renderDashboard();
+    await act(async () => {
+      latestSidebarProps?.onDuplicateBoard("board-1");
+    });
+  }
+
+  it("把複製狀態傳給 Sidebar，複製時帶上介面語言的前綴", async () => {
+    await duplicateFromSidebar(null);
+
+    expect(latestSidebarProps?.duplicatingBoardIds).toEqual(["board-2"]);
+    expect(duplicateBoard).toHaveBeenCalledWith(
+      "board-1",
+      "sidebar.duplicateTitlePrefix",
+    );
+  });
+
+  it.each<{ outcome: DuplicateOutcome; key: string }>([
+    { outcome: { status: "offline" }, key: "offline" },
+    { outcome: { status: "failed" }, key: "failed" },
+    {
+      outcome: { status: "success", title: "Copy", missingImages: 2 },
+      key: "missing",
+    },
+  ])("$key 時顯示對應提示", async ({ outcome, key }) => {
+    await duplicateFromSidebar(outcome);
+
+    const notice = useSyncNoticeStore.getState();
+    expect(notice.warningMessage).toBe(`duplicateNotice.${key}`);
+    expect(notice.warningTitle).toBe(`duplicateNotice.${key}Title`);
+  });
+
+  it.each<{ name: string; outcome: DuplicateOutcome | null }>([
+    {
+      name: "成功且沒有缺圖",
+      outcome: { status: "success", title: "Copy", missingImages: 0 },
+    },
+    { name: "沒有結果", outcome: null },
+  ])("$name 時不顯示提示", async ({ outcome }) => {
+    await duplicateFromSidebar(outcome);
+
+    expect(useSyncNoticeStore.getState().warningMessage).toBeNull();
+  });
+
+  it("沒有訊息時提示的 status 容器已在 DOM", () => {
+    render(<SyncNoticeToast />);
+
+    expect(screen.getByRole("status").textContent).toBe("");
+  });
+
+  it("複製失敗的標題與內文出現在 status 容器裡", async () => {
+    render(<SyncNoticeToast />);
+    const status = screen.getByRole("status");
+
+    await duplicateFromSidebar({ status: "failed" });
+
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status.textContent).toContain("duplicateNotice.failedTitle");
+    expect(status.textContent).toContain("duplicateNotice.failed");
   });
 });

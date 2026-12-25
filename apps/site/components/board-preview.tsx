@@ -370,7 +370,10 @@ export default function BoardPreview({
                   left: node.x,
                   top: node.y,
                   width: node.width,
-                  height: node.height,
+                  // Stored heights can lag behind the content unless the user fixed them.
+                  ...(node.heightMode === "fixed"
+                    ? { height: node.height }
+                    : { minHeight: node.height }),
                   background: colorStyle.background,
                   border: `1.5px solid ${colorStyle.border}`,
                   borderRadius: 10,

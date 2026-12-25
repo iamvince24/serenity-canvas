@@ -18,6 +18,13 @@ import { useSyncStatusStore } from "@/stores/syncStatusStore";
 const UPLOAD_CONCURRENCY = 5;
 const DOWNLOAD_CONCURRENCY = 5;
 
+export type SyncImagesOptions = {
+  /** 有圖片上傳失敗時是否跳提示；false 時只記 console。預設 true。 */
+  notifyOnFailure?: boolean;
+  /** 只處理這塊白板有檔案紀錄的圖片；沒有紀錄的傳了也沒地方記路徑。預設 false。 */
+  onlyRecorded?: boolean;
+};
+
 /** 以固定視窗大小分批並行執行非同步任務。 */
 async function runWithConcurrency<T>(
   items: T[],
@@ -49,8 +56,8 @@ class ImageSyncService {
     return user.id;
   }
 
-  private buildPath(assetId: string): string {
-    return `${this.userId}/${assetId}`;
+  private buildPath(userId: string, assetId: string): string {
+    return `${userId}/${assetId}`;
   }
 
   private async updateRemoteImagePath(
@@ -71,8 +78,7 @@ class ImageSyncService {
     }
   }
 
-  async uploadImage(assetId: string, blob: Blob): Promise<string> {
-    const path = this.buildPath(assetId);
+  private async uploadImage(path: string, blob: Blob): Promise<void> {
     const { error } = await supabase.storage
       .from(this.bucket)
       .upload(path, blob, {
@@ -82,7 +88,6 @@ class ImageSyncService {
     if (error) {
       throw error;
     }
-    return path;
   }
 
   async downloadImage(imagePath: string): Promise<Blob> {
@@ -95,22 +100,50 @@ class ImageSyncService {
     return data;
   }
 
-  /** 將尚未上傳的圖片推送至 Storage；已上傳（imagePath 一致）的會跳過。 */
-  async syncImages(boardId: string): Promise<void> {
-    const imageNodes = await NodeRepository.getImageNodesForBoard(boardId);
+  /**
+   * 將尚未上傳的圖片推送至 Storage；已上傳（imagePath 一致）的會跳過。
+   * 整次只用開始時的登入帳號：中途登出或換了帳號就停止，避免把圖傳到別人的帳號。
+   * 這樣停止時會 reject，呼叫端才不會當成圖片都已上傳（例如清掉本機暫存白板）。
+   */
+  async syncImages(
+    boardId: string,
+    { notifyOnFailure = true, onlyRecorded = false }: SyncImagesOptions = {},
+  ): Promise<void> {
+    const userId = useAuthStore.getState().user?.id;
+    let stopped = false;
+    // 停止後就不恢復：換回原帳號時，中間略過的圖仍然沒上傳。
+    const shouldStop = () => {
+      stopped ||= useAuthStore.getState().user?.id !== userId;
+      return stopped;
+    };
+
+    let imageNodes = await NodeRepository.getImageNodesForBoard(boardId);
+    if (onlyRecorded) {
+      const files = await FileRepository.getAllForBoard(boardId);
+      const recordedAssetIds = new Set(files.map((file) => file.asset_id));
+      imageNodes = imageNodes.filter((node) =>
+        recordedAssetIds.has(node.assetId),
+      );
+    }
     const total = imageNodes.length;
     if (total === 0) {
       return;
+    }
+    if (!userId) {
+      throw new Error("ImageSyncService requires authenticated user");
     }
 
     let current = 0;
     let failCount = 0;
 
     const uploadOne = async (imageNode: ImageNodeSyncRecord) => {
+      if (shouldStop()) {
+        return;
+      }
       current += 1;
       useSyncStatusStore.getState().setProgress({ current, total });
 
-      const expectedPath = this.buildPath(imageNode.assetId);
+      const expectedPath = this.buildPath(userId, imageNode.assetId);
       if (imageNode.imagePath === expectedPath) {
         return;
       }
@@ -121,19 +154,29 @@ class ImageSyncService {
       }
 
       try {
-        const uploadedPath = await retryWithBackoff(
-          () => this.uploadImage(imageNode.assetId, blob),
-          3,
-        );
+        await retryWithBackoff(async () => {
+          // 直接結束而不是丟錯，否則會繼續重試。
+          if (shouldStop()) {
+            return;
+          }
+          await this.uploadImage(expectedPath, blob);
+        }, 3);
+        // 上傳途中也可能換帳號，寫紀錄前再確認一次。
+        if (shouldStop()) {
+          return;
+        }
         await Promise.all([
-          this.updateRemoteImagePath(boardId, imageNode.assetId, uploadedPath),
+          this.updateRemoteImagePath(boardId, imageNode.assetId, expectedPath),
           FileRepository.updateImagePathByAssetId(
             boardId,
             imageNode.assetId,
-            uploadedPath,
+            expectedPath,
           ),
         ]);
       } catch (error) {
+        if (shouldStop()) {
+          return;
+        }
         failCount += 1;
         console.warn("Image upload failed", {
           boardId,
@@ -146,7 +189,10 @@ class ImageSyncService {
     await runWithConcurrency(imageNodes, UPLOAD_CONCURRENCY, uploadOne);
     useSyncStatusStore.getState().setIdle();
 
-    if (failCount > 0) {
+    if (shouldStop()) {
+      throw new Error("Image sync stopped: signed-in user changed");
+    }
+    if (failCount > 0 && notifyOnFailure) {
       notifySyncWarning(`${failCount} 張圖片上傳失敗，下次同步會重試。`);
     }
   }
@@ -206,7 +252,7 @@ class ImageSyncService {
       let usedDerivedPath = false;
       if (!resolvedPath) {
         // image_path 可能尚未回寫，但 Storage path 可由 userId/assetId 推導。
-        resolvedPath = this.buildPath(imageNode.assetId);
+        resolvedPath = this.buildPath(this.userId, imageNode.assetId);
         usedDerivedPath = true;
       }
 

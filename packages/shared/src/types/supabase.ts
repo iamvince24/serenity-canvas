@@ -512,6 +512,14 @@ export type Database = {
         };
         Returns: boolean;
       };
+      duplicate_board: {
+        Args: {
+          p_new_board_id: string;
+          p_source_board_id: string;
+          p_title_prefix: string;
+        };
+        Returns: number;
+      };
       get_public_board_by_share_id: {
         Args: { p_share_id: string };
         Returns: {

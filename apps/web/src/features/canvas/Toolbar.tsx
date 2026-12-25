@@ -50,6 +50,7 @@ import { ShareDialog } from "./share/ShareDialog";
 import { StressFixtureDialog } from "./StressFixtureDialog";
 import { HelpButton } from "../onboarding/HelpButton";
 import { useTour } from "../onboarding/useTour";
+import { SIDEBAR_TRANSITION_MS } from "../../components/layout/sidebarTransition";
 
 /** 圖片上傳按鈕：暫時不顯示，請勿隨意清除，之後會恢復。改為 true 即可顯示。 */
 const SHOW_IMAGE_UPLOAD_BUTTON = false;
@@ -195,10 +196,11 @@ export function Toolbar({
         sidebarOpen && "max-md:hidden",
         // 桌面：左側垂直置中（覆蓋手機設定）
         "md:bottom-auto md:top-1/2 md:left-[var(--toolbar-left)] md:-translate-x-0 md:-translate-y-1/2 md:pb-0",
-        "md:transition-[left] md:duration-500 md:ease-[cubic-bezier(0.16,1,0.3,1)]",
+        "md:transition-[left] md:ease-[cubic-bezier(0.16,1,0.3,1)]",
       )}
       style={
         {
+          transitionDuration: `${SIDEBAR_TRANSITION_MS}ms`,
           "--toolbar-left": sidebarOpen
             ? `${SIDEBAR_WIDTH + TOOLBAR_GAP}px`
             : `${TOOLBAR_GAP}px`,

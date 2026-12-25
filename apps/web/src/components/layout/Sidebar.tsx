@@ -6,9 +6,12 @@ import {
   PanelLeftClose,
   Plus,
   Settings,
+  X,
 } from "lucide-react";
 import type { Board } from "../../types/board";
 import { cn } from "../../lib/utils";
+import { filterBoardsByQuery } from "./boardSearch";
+import { SIDEBAR_TRANSITION_MS } from "./sidebarTransition";
 import { useAuthStore } from "../../stores/authStore";
 import { getAvatarUrl, getDisplayName } from "../../lib/userMetadata";
 import { useSignOut } from "../../hooks/useSignOut";
@@ -39,24 +42,30 @@ export interface SidebarProps {
   onCreateBoard: (title: string) => void;
   onRenameBoard: (id: string, title: string) => void;
   onDeleteBoard: (id: string) => void;
+  onDuplicateBoard: (id: string) => void;
+  duplicatingBoardIds: string[];
 }
 
 type BoardRowProps = {
   board: Board;
   activeBoardId: string | undefined;
   canDelete: boolean;
+  isDuplicating: boolean;
   onSelectBoard: (id: string) => void;
   onRenameBoard: (id: string, title: string) => void;
   onDeleteBoard: (id: string) => void;
+  onDuplicateBoard: (id: string) => void;
 };
 
 function BoardRow({
   board,
   activeBoardId,
   canDelete,
+  isDuplicating,
   onSelectBoard,
   onRenameBoard,
   onDeleteBoard,
+  onDuplicateBoard,
 }: BoardRowProps) {
   const { t } = useTranslation();
   const isActive = board.id === activeBoardId;
@@ -144,6 +153,10 @@ function BoardRow({
         }}
         onClick={handleSelect}
         onKeyDown={(event) => {
+          // Keys bubbling up from the menu button or menu items are theirs.
+          if (event.target !== event.currentTarget) {
+            return;
+          }
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
             handleSelect();
@@ -185,7 +198,7 @@ function BoardRow({
           <>
             <span className="min-w-0 flex-1 truncate">{board.title}</span>
             <span className="shrink-0 text-[11px] tabular-nums text-[#A3A29D]">
-              {board.nodeCount}
+              {isDuplicating ? t("sidebar.duplicating") : board.nodeCount}
             </span>
           </>
         )}
@@ -228,13 +241,23 @@ function BoardRow({
             >
               {t("sidebar.rename")}
             </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={isDuplicating}
+              onSelect={(event) => {
+                event.preventDefault();
+                setIsMenuOpen(false);
+                onDuplicateBoard(board.id);
+              }}
+            >
+              {t("sidebar.duplicate")}
+            </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              disabled={!canDelete}
+              disabled={!canDelete || isDuplicating}
               className="text-[#B8635A] focus:text-[#B8635A]"
               onSelect={(event) => {
                 event.preventDefault();
-                if (!canDelete) {
+                if (!canDelete || isDuplicating) {
                   return;
                 }
 
@@ -287,6 +310,8 @@ export function Sidebar({
   onCreateBoard,
   onRenameBoard,
   onDeleteBoard,
+  onDuplicateBoard,
+  duplicatingBoardIds,
 }: SidebarProps) {
   const { t } = useTranslation();
   const { isSigningOut, handleSignOut } = useSignOut();
@@ -294,6 +319,16 @@ export function Sidebar({
   const avatarUrl = user ? getAvatarUrl(user) : null;
   const displayName = user ? getDisplayName(user) : null;
   const userInitial = displayName?.[0]?.toUpperCase() ?? "E";
+  const [query, setQuery] = useState("");
+  const [isComposing, setIsComposing] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const filteredBoards = filterBoardsByQuery(boards, query, { isComposing });
+  const hasNoResults = boards.length > 0 && filteredBoards.length === 0;
+
+  const clearSearch = () => {
+    setQuery("");
+    setIsComposing(false);
+  };
 
   return (
     <>
@@ -307,13 +342,14 @@ export function Sidebar({
       )}
       <aside
         className={cn(
-          "shrink-0 overflow-hidden transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]",
+          "shrink-0 overflow-hidden transition-all ease-[cubic-bezier(0.16,1,0.3,1)]",
           // Mobile: overlay mode (fixed); Desktop: push mode (relative)
-          "fixed inset-y-0 left-0 z-40 md:relative md:inset-auto md:z-auto",
+          "fixed inset-y-0 left-0 z-40 md:relative md:inset-auto md:z-auto md:h-screen",
           isOpen
             ? "w-64 border-r border-[#E5E3DF] opacity-100"
             : "w-0 border-r-0 opacity-0 pointer-events-none md:pointer-events-auto",
         )}
+        style={{ transitionDuration: `${SIDEBAR_TRANSITION_MS}ms` }}
         aria-hidden={!isOpen}
       >
         <div className="relative flex h-full w-64 flex-col bg-[#FAFAF8]">
@@ -352,7 +388,7 @@ export function Sidebar({
               </button>
             </header>
 
-            <div className="flex-1 overflow-y-auto px-2 py-3">
+            <div className="px-2 pt-3">
               <div className="mb-2 flex items-center justify-between px-2">
                 <p className="text-[12px] tracking-wider text-[#A3A29D] uppercase">
                   {t("sidebar.boards")}
@@ -361,26 +397,81 @@ export function Sidebar({
                   type="button"
                   className="flex h-6 w-6 items-center justify-center rounded-[6px] text-[#6B6B66] transition-colors duration-300 hover:bg-[#EBF0E9] hover:text-[#5E6E58]"
                   aria-label={t("sidebar.createBoard")}
-                  onClick={() => onCreateBoard(t("sidebar.defaultBoardTitle"))}
+                  onClick={() => {
+                    clearSearch();
+                    onCreateBoard(t("sidebar.defaultBoardTitle"));
+                  }}
                 >
                   <Plus className="h-4 w-4" />
                 </button>
               </div>
 
-              <ul className="space-y-1">
-                {boards.map((board) => (
-                  <li key={board.id}>
-                    <BoardRow
-                      board={board}
-                      activeBoardId={activeBoardId}
-                      canDelete={boards.length > 1}
-                      onSelectBoard={onSelectBoard}
-                      onRenameBoard={onRenameBoard}
-                      onDeleteBoard={onDeleteBoard}
-                    />
-                  </li>
-                ))}
-              </ul>
+              <div className="relative mb-2">
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  onCompositionStart={() => setIsComposing(true)}
+                  onCompositionEnd={() => setIsComposing(false)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Escape") {
+                      return;
+                    }
+
+                    // Keep the canvas window listener from deselecting.
+                    event.stopPropagation();
+                    // While composing, Escape belongs to the input method.
+                    if (!event.nativeEvent.isComposing && !isComposing) {
+                      clearSearch();
+                    }
+                  }}
+                  aria-label={t("sidebar.search.placeholder")}
+                  placeholder={t("sidebar.search.placeholder")}
+                  className="h-8 w-full rounded-[6px] border border-[#E5E3DF] bg-[#FFFFFF] pr-8 pl-3 text-[14px] text-[#1C1C1A] outline-none placeholder:text-[#A3A29D] focus:border-[#8B9D83]"
+                />
+                {query !== "" && (
+                  <button
+                    type="button"
+                    className="absolute top-1 right-1 flex h-6 w-6 items-center justify-center rounded-[6px] text-[#6B6B66] transition-colors duration-300 hover:bg-[#EBF0E9] hover:text-[#5E6E58]"
+                    aria-label={t("sidebar.search.clear")}
+                    onClick={() => {
+                      clearSearch();
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-2 pb-3">
+              <div role="status">
+                {hasNoResults && (
+                  <p className="px-3 py-2 text-[14px] text-[#A3A29D]">
+                    {t("sidebar.search.noResults")}
+                  </p>
+                )}
+              </div>
+              {!hasNoResults && (
+                <ul className="space-y-1">
+                  {filteredBoards.map((board) => (
+                    <li key={board.id}>
+                      <BoardRow
+                        board={board}
+                        activeBoardId={activeBoardId}
+                        canDelete={boards.length > 1}
+                        isDuplicating={duplicatingBoardIds.includes(board.id)}
+                        onSelectBoard={onSelectBoard}
+                        onRenameBoard={onRenameBoard}
+                        onDeleteBoard={onDeleteBoard}
+                        onDuplicateBoard={onDuplicateBoard}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             <footer className="border-t border-[#F0EEEA] p-2">

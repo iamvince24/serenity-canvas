@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -85,6 +86,16 @@ function getContainerStageSize(container: HTMLElement): StageSize {
   };
 }
 
+function commitStageSize(
+  setStageSize: (update: (prev: StageSize) => StageSize) => void,
+  container: HTMLElement,
+): void {
+  const next = getContainerStageSize(container);
+  setStageSize((prev) =>
+    prev.width === next.width && prev.height === next.height ? prev : next,
+  );
+}
+
 function useCanvasData() {
   const zoom = useCanvasStore((state) => state.viewport.zoom);
   const nodes = useCanvasStore((state) => state.nodes);
@@ -125,12 +136,7 @@ function useCanvasActions() {
   };
 }
 
-type CanvasProps = {
-  /** Dashboard 側邊欄開合；切換時主動同步 stage，避免 flex 過渡期 stage 仍為全視窗寬。 */
-  sidebarOpen?: boolean;
-};
-
-export function Canvas({ sidebarOpen }: CanvasProps = {}) {
+export function Canvas() {
   const {
     zoom,
     nodes,
@@ -281,7 +287,7 @@ export function Canvas({ sidebarOpen }: CanvasProps = {}) {
     setOverlayContainer(element);
     // 掛載當下就同步尺寸，避免首幀仍以 0×0 或錯誤寬度渲染。
     if (element) {
-      setStageSize(getContainerStageSize(element));
+      commitStageSize(setStageSize, element);
     }
   }, []);
 
@@ -565,16 +571,17 @@ export function Canvas({ sidebarOpen }: CanvasProps = {}) {
     [createImageNodeFromFile],
   );
 
-  // 跟隨容器 ResizeObserver，涵蓋視窗 resize 與 sidebar 開合（非 window.innerWidth）。
-  useEffect(() => {
+  // 容器尺寸的唯一來源，含 sidebar CSS 過渡。不要再聽 sidebarOpen。
+  useLayoutEffect(() => {
     if (!overlayContainer) {
       return;
     }
 
     const updateStageSize = () => {
-      setStageSize(getContainerStageSize(overlayContainer));
+      commitStageSize(setStageSize, overlayContainer);
     };
 
+    updateStageSize();
     const observer = new ResizeObserver(updateStageSize);
     observer.observe(overlayContainer);
 
@@ -582,26 +589,6 @@ export function Canvas({ sidebarOpen }: CanvasProps = {}) {
       observer.disconnect();
     };
   }, [overlayContainer]);
-
-  // Sidebar 有 500ms 寬度過渡；切換當下與結束後各同步一次，確保 stage 不超出容器。
-  useEffect(() => {
-    if (!overlayContainer || sidebarOpen === undefined) {
-      return;
-    }
-
-    const syncStageSize = () => {
-      setStageSize(getContainerStageSize(overlayContainer));
-    };
-
-    syncStageSize();
-    const rafId = window.requestAnimationFrame(syncStageSize);
-    const timeoutId = window.setTimeout(syncStageSize, 500);
-
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      window.clearTimeout(timeoutId);
-    };
-  }, [overlayContainer, sidebarOpen]);
 
   useEffect(() => {
     const stage = stageRef.current;
