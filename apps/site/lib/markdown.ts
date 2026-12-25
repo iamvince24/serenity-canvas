@@ -53,5 +53,6 @@ md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
 
 export function renderCardMarkdown(source: string | null | undefined): string {
   const html = md.render(source ?? "");
-  return DOMPurify.sanitize(html, SANITIZE_CONFIG);
+  // A lone surrogate makes jsdom's parse5 throw, and DOMPurify then returns "".
+  return DOMPurify.sanitize(html.toWellFormed(), SANITIZE_CONFIG);
 }

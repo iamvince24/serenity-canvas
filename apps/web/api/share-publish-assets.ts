@@ -10,7 +10,7 @@ const MAX_FILE_SIZE = 2 * 1024 * 1024; // 2 MB
 const CONCURRENCY = 3;
 const TIMEOUT_MS = 5000;
 
-const BodySchema = z.object({ boardId: z.string().uuid() }).strict();
+const BodySchema = z.object({ boardId: z.string().guid() }).strict();
 
 type AssetResult =
   | { asset_id: string; status: "ok" }
