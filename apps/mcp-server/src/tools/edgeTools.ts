@@ -18,9 +18,9 @@ export function registerEdgeTools(
     "create_edge",
     "Create a connection (edge) between two nodes on the same board. If a label is provided, the response includes `estimated_label_width` and `estimated_label_height` — use these to ensure cards are spaced far enough apart so the label is not squeezed.",
     {
-      board_id: z.string().uuid().describe("The board containing both nodes"),
-      source_id: z.string().uuid().describe("The source node ID (from)"),
-      target_id: z.string().uuid().describe("The target node ID (to)"),
+      board_id: z.string().guid().describe("The board containing both nodes"),
+      source_id: z.string().guid().describe("The source node ID (from)"),
+      target_id: z.string().guid().describe("The target node ID (to)"),
       source_anchor: anchorEnum.default("right"),
       target_anchor: anchorEnum.default("left"),
       direction: z
@@ -42,7 +42,7 @@ export function registerEdgeTools(
         .describe("Edge color (null=default)"),
       changeset_id: z
         .string()
-        .uuid()
+        .guid()
         .optional()
         .describe(
           "Optional changeset ID (for remote mode). Auto-generated if omitted.",
@@ -135,8 +135,8 @@ export function registerEdgeTools(
     "update_edge",
     "Update an existing edge. Only provided fields will be changed.",
     {
-      edge_id: z.string().uuid().describe("The edge ID to update"),
-      board_id: z.string().uuid().describe("The board containing the edge"),
+      edge_id: z.string().guid().describe("The edge ID to update"),
+      board_id: z.string().guid().describe("The board containing the edge"),
       label: z.string().optional().describe("New label"),
       direction: z
         .enum(["none", "forward", "both"])
@@ -155,7 +155,7 @@ export function registerEdgeTools(
         .describe("New color (null=default)"),
       changeset_id: z
         .string()
-        .uuid()
+        .guid()
         .optional()
         .describe(
           "Optional changeset ID (for remote mode). Auto-generated if omitted.",
@@ -223,14 +223,14 @@ export function registerEdgeTools(
     "delete_edges",
     "Soft-delete one or more edges.",
     {
-      board_id: z.string().uuid().describe("The board containing the edges"),
+      board_id: z.string().guid().describe("The board containing the edges"),
       edge_ids: z
-        .array(z.string().uuid())
+        .array(z.string().guid())
         .min(1)
         .describe("Array of edge IDs to delete"),
       changeset_id: z
         .string()
-        .uuid()
+        .guid()
         .optional()
         .describe(
           "Optional changeset ID (for remote mode). Auto-generated if omitted.",

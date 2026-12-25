@@ -19,7 +19,7 @@ export function registerNodeTools(
     "create_node",
     "Create a new text node on a whiteboard. IMPORTANT: Provide x and y coordinates to position the card — without coordinates, cards stack at the default position (100, 100). For multiple cards, space them out (e.g., increment y by 200 for each card). Height is auto-calculated from content (minimum 240px) — you do not need to estimate height manually. Use the returned `estimated_height` to compute positions for subsequent cards.",
     {
-      board_id: z.string().uuid().describe("The board to add the node to"),
+      board_id: z.string().guid().describe("The board to add the node to"),
       type: z
         .enum(["text"])
         .default("text")
@@ -49,7 +49,7 @@ export function registerNodeTools(
         ),
       changeset_id: z
         .string()
-        .uuid()
+        .guid()
         .optional()
         .describe(
           "Optional changeset ID (for remote mode). Auto-generated if omitted.",
@@ -149,8 +149,8 @@ export function registerNodeTools(
     "update_node",
     "Update an existing node. Only provided fields will be changed.",
     {
-      node_id: z.string().uuid().describe("The node ID to update"),
-      board_id: z.string().uuid().describe("The board containing the node"),
+      node_id: z.string().guid().describe("The node ID to update"),
+      board_id: z.string().guid().describe("The board containing the node"),
       content_markdown: z
         .string()
         .optional()
@@ -166,7 +166,7 @@ export function registerNodeTools(
         .describe("New color (null=white)"),
       changeset_id: z
         .string()
-        .uuid()
+        .guid()
         .optional()
         .describe(
           "Optional changeset ID (for remote mode). Auto-generated if omitted.",
@@ -259,14 +259,14 @@ export function registerNodeTools(
     "delete_nodes",
     "Soft-delete one or more nodes and their associated edges. Removed nodes are also removed from the board's node_order.",
     {
-      board_id: z.string().uuid().describe("The board containing the nodes"),
+      board_id: z.string().guid().describe("The board containing the nodes"),
       node_ids: z
-        .array(z.string().uuid())
+        .array(z.string().guid())
         .min(1)
         .describe("Array of node IDs to delete"),
       changeset_id: z
         .string()
-        .uuid()
+        .guid()
         .optional()
         .describe(
           "Optional changeset ID (for remote mode). Auto-generated if omitted.",
@@ -337,7 +337,7 @@ export function registerNodeTools(
       query: z.string().min(1).describe("Search query text"),
       board_id: z
         .string()
-        .uuid()
+        .guid()
         .optional()
         .describe("Optional: limit search to a specific board"),
     },

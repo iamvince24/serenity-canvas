@@ -15,7 +15,7 @@ export function registerBoardTools(
     {
       owner_id: z
         .string()
-        .uuid()
+        .guid()
         .optional()
         .describe("Optional: filter boards by owner user ID"),
     },
@@ -107,7 +107,7 @@ export function registerBoardTools(
     "get_board",
     "Get full board content: all nodes (with markdown content), edges, and node order. Use this to read the complete whiteboard data.",
     {
-      board_id: z.string().uuid().describe("The board ID to retrieve"),
+      board_id: z.string().guid().describe("The board ID to retrieve"),
     },
     async ({ board_id }) => {
       try {

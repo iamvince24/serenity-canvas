@@ -9,6 +9,10 @@ import { withWebStandard } from "./_helpers/withWebStandard.js";
 
 const MCP_SERVER_URL = process.env.MCP_SERVER_URL ?? "";
 
+// Caps what the transport parses and validates (GHSA-46jr-4wx8-v453).
+// withWebStandard has already buffered the whole body by then.
+const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
+
 async function mcpHandler(req: Request): Promise<Response> {
   try {
     // OPTIONS preflight
@@ -71,6 +75,7 @@ async function mcpHandler(req: Request): Promise<Response> {
 
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless mode
+      maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
     });
 
     await server.connect(transport);
